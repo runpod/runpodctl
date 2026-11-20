@@ -755,7 +755,7 @@ func collectModelFilesWithOptions(dir string, includeHidden bool) (files []model
 	if pinErr := roots.pin(); pinErr != nil {
 		// close what pin already opened so a failing scan leaks no root
 		// descriptor; the pin error stays the primary one.
-		return nil, errors.Join(fmt.Errorf("scan model directory: %w", pinErr), roots.close())
+		return nil, 0, errors.Join(fmt.Errorf("scan model directory: %w", pinErr), roots.close())
 	}
 
 	// the resolved --model-path directory's scan-time identity, taken through
@@ -765,7 +765,7 @@ func collectModelFilesWithOptions(dir string, includeHidden bool) (files []model
 	// cannot pass as the scanned directory.
 	_, deleteRootInfo, err := roots.open(0)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("stat model directory: %w", err), roots.close())
+		return nil, 0, errors.Join(fmt.Errorf("stat model directory: %w", err), roots.close())
 	}
 
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
