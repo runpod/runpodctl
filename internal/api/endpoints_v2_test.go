@@ -65,9 +65,7 @@ func (s *v2EndpointStub) client(t *testing.T) *Client {
 		}
 	}))
 	t.Cleanup(server.Close)
-	t.Setenv("RUNPOD_API_URL", server.URL)
 	client := newV2TestClient(t, server)
-	client.baseURL = server.URL
 	return client
 }
 
@@ -256,13 +254,13 @@ func (s *updateModelsStub) client(t *testing.T) *Client {
 	t.Cleanup(server.Close)
 
 	t.Setenv("RUNPOD_API_KEY", "test-key")
+	t.Setenv("RUNPOD_API_URL", "http://rest.invalid")
 	viper.Set("apiUrl", server.URL)
 
 	client, err := NewClient()
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
-	client.baseURL = "http://rest.invalid"
 	return client
 }
 
@@ -639,5 +637,30 @@ func TestGetEndpoint_LocationsAndStartCmd(t *testing.T) {
 	cmd, _ := ep.Template["dockerStartCmd"].([]string)
 	if strings.Join(cmd, " ") != "python -u handler.py" {
 		t.Errorf("template dockerStartCmd = %#v", ep.Template["dockerStartCmd"])
+	}
+}
+
+func TestListEndpointWorkersPassesAnEmptyIDToTheAPI(t *testing.T) {
+	var path string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"status":422,"title":"Request validation failed."}`))
+	}))
+	defer server.Close()
+	t.Setenv("RUNPOD_API_KEY", "test-key")
+	t.Setenv("RUNPOD_API_URL", server.URL)
+
+	v2, err := NewV2Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = v2.ListEndpointWorkers(t.Context(), "")
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("err = %v, want the API's 422", err)
+	}
+	if !strings.HasSuffix(path, "/serverless//workers") {
+		t.Fatalf("path = %q, want the empty id sent as is", path)
 	}
 }
