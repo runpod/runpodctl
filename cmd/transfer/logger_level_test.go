@@ -2,6 +2,8 @@ package transfer
 
 import (
 	"os"
+	"os/exec"
+	"strings"
 	"testing"
 
 	log "github.com/schollz/logger"
@@ -11,9 +13,25 @@ import (
 // level when asked to debug. Every endpoint in a process shares that logger,
 // so a client that sets it unasked races with any other client or relay
 // logging at the same time.
+//
+// It runs in a child process of its own, because setting the level here would
+// itself race with the receivers earlier transfers in this binary leave
+// running.
 func TestNewLeavesLoggerLevel(t *testing.T) {
-	if os.Getenv("LOGGER") != "" {
-		t.Skip("LOGGER is set, and it overrides every SetLevel")
+	const childEnv = "RUNPODCTL_TEST_LOGGER_LEVEL"
+	if os.Getenv(childEnv) == "" {
+		child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestNewLeavesLoggerLevel$") //nolint:gosec // re-runs this test binary
+		// LOGGER would turn every SetLevel into a no-op
+		for _, kv := range os.Environ() {
+			if !strings.HasPrefix(kv, "LOGGER=") {
+				child.Env = append(child.Env, kv)
+			}
+		}
+		child.Env = append(child.Env, childEnv+"=1")
+		if out, err := child.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
 	}
 	tests := []struct {
 		description string
