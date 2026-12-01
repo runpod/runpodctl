@@ -597,8 +597,7 @@ func IsPermanentStreamError(err error) bool {
 	}
 	// A request that cannot even be built fails identically on every reconnect,
 	// so it is as permanent as the rejections below despite carrying no status.
-	var buildErr *requestBuildError
-	if errors.As(err, &buildErr) {
+	if _, isBuildErr := errors.AsType[*requestBuildError](err); isBuildErr {
 		return true
 	}
 	var apiErr *APIError

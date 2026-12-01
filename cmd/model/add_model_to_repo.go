@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"io/fs"
 	"net"
@@ -2171,8 +2172,10 @@ const unrecognizedXMLErrorText = "unrecognized XML error response"
 // the document cannot route it to the plain-text path. A body carrying any of
 // them is parsed structurally, where only the allowlisted <Code>/<Message> text
 // comes out and every other element is dropped (the signature, access key id
-// and string-to-sign live in arbitrary ones). The comparison is case-sensitive
-// so an HTML page's <code> element is not mistaken for a storage <Code>.
+// and string-to-sign live in arbitrary ones). The document names
+// (Code/Message/Error/ErrorResponse) compare case-sensitively, so an HTML
+// page's <code> element is not mistaken for a storage <Code>; the signing
+// names fold (see signingElementLowerNames).
 var storageErrorElementNames = map[string]bool{
 	"Code":              true,
 	"Message":           true,
@@ -2205,6 +2208,25 @@ const storageErrorElementNameAlternation = `Code|Message|ErrorResponse|Error|Str
 // pins.
 var storageXMLMarkerPattern = regexp.MustCompile(`</?(?:[\w.-]+:)?(?:` + storageErrorElementNameAlternation + `)[\s/>]`)
 
+// signingElementLowerNames holds the signing-material element names
+// lowercased, matched against the lowercased actual name: a gateway that
+// changes the letter case of the tags (<stringtosign>, <awsaccesskeyid>) must
+// not slip signing material past the scan. Only the signing names fold, on
+// both scans: none of these words is a standard HTML element, so folding them
+// cannot misclassify a proxy page the way folding Code/Message/Error could.
+var signingElementLowerNames = map[string]bool{
+	"stringtosign":          true,
+	"stringtosignbytes":     true,
+	"canonicalrequest":      true,
+	"canonicalrequestbytes": true,
+	"signatureprovided":     true,
+	"awsaccesskeyid":        true,
+}
+
+// signingElementNameAlternation matches one signing-material element name in
+// the lexical scans below; the (?i: folds case like signingElementLowerNames.
+const signingElementNameAlternation = `(?i:StringToSign(?:Bytes)?|CanonicalRequest(?:Bytes)?|SignatureProvided|AWSAccessKeyId)`
+
 // containsStorageErrorMarkup reports, structurally, whether body carries a
 // storage error element anywhere. Decoding stops at the first marker found or
 // the first malformed token, so it sees a document only while the body stays
@@ -2217,7 +2239,8 @@ func containsStorageErrorMarkup(body string) bool {
 		if err != nil {
 			return false
 		}
-		if start, ok := tok.(xml.StartElement); ok && storageErrorElementNames[start.Name.Local] {
+		if start, ok := tok.(xml.StartElement); ok &&
+			(storageErrorElementNames[start.Name.Local] || signingElementLowerNames[strings.ToLower(start.Name.Local)]) {
 			return true
 		}
 	}
@@ -2232,7 +2255,9 @@ func containsStorageErrorMarkup(body string) bool {
 // would otherwise hide such a document and send it down a path that echoes
 // text. The names are S3 signing-error element names and nothing else uses
 // them, so an opening or closing tag of one in any of those encodings is
-// enough to withhold the body. Case-sensitive, like the structural scan.
+// enough to withhold the body. The names fold case, like the structural
+// scan's signing names: <stringtosign> and <AWSACCESSKEYID> are the same
+// words to a lowercasing gateway.
 //
 // A gateway or proxy that escapes the document escapes the tag bracket too,
 // in more ways than the original two: it is recognized as a literal "<", a
@@ -2249,9 +2274,9 @@ func containsStorageErrorMarkup(body string) bool {
 // still comes through as a bounded excerpt.
 var storageSigningElementPattern = regexp.MustCompile(
 	`(?:<|(?i:&(?:amp;)?lt;)|&#0*60;|&#[xX]0*3[cC];|\\u003[cC]|%3[cC])/?` +
-		`(?:StringToSign(?:Bytes)?|CanonicalRequest(?:Bytes)?|SignatureProvided|AWSAccessKeyId)\b` +
-		`|"(?:StringToSign(?:Bytes)?|CanonicalRequest(?:Bytes)?|SignatureProvided|AWSAccessKeyId)"\s*:` +
-		`|(?:StringToSign(?:Bytes)?|CanonicalRequest(?:Bytes)?|SignatureProvided|AWSAccessKeyId)=`)
+		signingElementNameAlternation + `\b` +
+		`|"` + signingElementNameAlternation + `"\s*:` +
+		`|` + signingElementNameAlternation + `=`)
 
 // markupTagPattern matches one markup tag, for reducing a proxy's HTML error
 // page to its readable text.
@@ -2310,8 +2335,10 @@ func summarizeStorageError(body string) string {
 	// plain-text or HTML path and echo the signature. A body the structural
 	// scan cannot read past is withheld the same way when it names a signing
 	// element in one of the escaped forms the marker pattern cannot match (see
-	// storageSigningElementPattern).
-	if containsStorageErrorMarkup(body) || storageXMLMarkerPattern.MatchString(body) || storageSigningElementPattern.MatchString(body) {
+	// storageSigningElementPattern), and so is a body whose HTML <title> or
+	// first <h1> names a signing field in its text (see
+	// titleOrHeadingNamesSigningField), whichever wrapper carries the page.
+	if containsStorageErrorMarkup(body) || storageXMLMarkerPattern.MatchString(body) || storageSigningElementPattern.MatchString(body) || titleOrHeadingNamesSigningField(body) {
 		if code, message := parseStorageErrorXML(body); code != "" || message != "" {
 			return redactedCodeMessage(code, message)
 		}
@@ -2336,13 +2363,55 @@ func summarizeStorageError(body string) string {
 	return boundedRedacted(body)
 }
 
+// signingFieldTextPattern matches a signing field name as bare words in
+// prose, case folded like the tag scans. storageSigningElementPattern's
+// forms (a tag bracket, a quoted JSON key, an '=') do not match the shape a
+// signing field takes inside page text, where name and value sit as
+// space-separated words ("AWSAccessKeyId AKIA...").
+var signingFieldTextPattern = regexp.MustCompile(`\b` + signingElementNameAlternation + `\b`)
+
+// namesSigningField reports whether extracted HTML element text names a
+// storage signing field, in which case the element is withheld rather than
+// echoed: the field's value typically stands right beside its name, no
+// pattern with a bracket, quote or '=' can see it, and redact.Text only knows
+// the '=' form. The raw text and its unescaped form are both checked, since a
+// page can quote the name with character references (&#65;WSAccessKeyId) and
+// still render the word.
+func namesSigningField(text string) bool {
+	if signingFieldTextPattern.MatchString(text) {
+		return true
+	}
+	if unescaped := html.UnescapeString(text); unescaped != text {
+		return signingFieldTextPattern.MatchString(unescaped)
+	}
+	return false
+}
+
+// titleOrHeadingNamesSigningField reports whether the text of the page <title>
+// or first <h1> anywhere in body names a storage signing field, whatever wraps
+// the page (an HTML document, a JSON error object quoting one). Such a body is
+// withheld whole, like any other body the signing scans recognize: not in
+// parts, since the element that does not carry the name can still carry the
+// value.
+func titleOrHeadingNamesSigningField(body string) bool {
+	for _, part := range []*regexp.Regexp{htmlTitlePattern, htmlFirstHeadingPattern} {
+		if m := part.FindStringSubmatch(body); len(m) > 1 && namesSigningField(stripMarkupTags(m[1])) {
+			return true
+		}
+	}
+	return false
+}
+
 // htmlErrorSummary reduces an HTML error page to the two most diagnostic,
 // least sensitive parts of it: the page <title> and the first <h1>, each with
 // any nested markup dropped. Nothing else on the page is echoed, because a
 // proxy diagnostic block (or any other element) can carry the request line,
 // host and query verbatim, and so the presigned signature; redact.Text does not
 // know which page text is a credential. Text of both is bounded and redacted.
-// A page with neither element is not echoed at all.
+// A page with neither element is not echoed at all, and neither is a page
+// whose title or heading names a signing field
+// (titleOrHeadingNamesSigningField, checked by summarizeStorageError before
+// this runs).
 func htmlErrorSummary(body string) string {
 	var parts []string
 	if m := htmlTitlePattern.FindStringSubmatch(body); m != nil {
