@@ -2238,9 +2238,19 @@ var storageSigningElementPattern = regexp.MustCompile(`(?:<|&lt;|\\u003[cC])/?(?
 // page to its readable text.
 var markupTagPattern = regexp.MustCompile(`<[^>]*>`)
 
+// htmlTitlePattern and htmlFirstHeadingPattern capture the only two parts of a
+// proxy's HTML error page that are echoed: the page <title> and the first
+// <h1>. Case-insensitive, like the HTML they parse, and non-greedy so nested
+// markup inside an element is kept for stripMarkupTags rather than swallowed
+// past its close tag.
+var (
+	htmlTitlePattern        = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+	htmlFirstHeadingPattern = regexp.MustCompile(`(?is)<h1[^>]*>(.*?)</h1>`)
+)
+
 // looksLikeHTML reports whether body reads as an HTML document (a proxy's
-// 502/504 page), the only markup shape whose text is safe to echo. Case does
-// not matter.
+// 502/504 page), the only markup shape from which any text (its title and
+// first heading) is echoed. Case does not matter.
 func looksLikeHTML(body string) bool {
 	lower := strings.ToLower(body)
 	for _, prefix := range []string{"<html", "<!doctype", "<head", "<body"} {
@@ -2288,11 +2298,14 @@ func summarizeStorageError(body string) string {
 		}
 		return unrecognizedXMLErrorText
 	}
-	// A proxy's HTML error document alone keeps a readable excerpt for
-	// diagnosis. The storage scan runs first so an HTML page wrapping a storage
-	// error document cannot echo that document's element text.
+	// A proxy's HTML error document alone is reduced to its <title> and first
+	// <h1>: those name the failure, and the rest of the page (a proxy
+	// diagnostic block echoing the request line, host and query, and so the
+	// presigned signature) is dropped rather than excerpted. The storage scan
+	// runs first so an HTML page wrapping a storage error document cannot echo
+	// that document's element text.
 	if looksLikeHTML(body) {
-		return boundedRedacted(stripMarkupTags(body))
+		return htmlErrorSummary(body)
 	}
 	// Any other markup-leading body is neither HTML nor a recognized storage
 	// document: never echoed.
@@ -2304,7 +2317,32 @@ func summarizeStorageError(body string) string {
 	return boundedRedacted(body)
 }
 
-// stripMarkupTags reduces an HTML error page to its text: tags are dropped
+// htmlErrorSummary reduces an HTML error page to the two most diagnostic,
+// least sensitive parts of it: the page <title> and the first <h1>, each with
+// any nested markup dropped. Nothing else on the page is echoed, because a
+// proxy diagnostic block (or any other element) can carry the request line,
+// host and query verbatim, and so the presigned signature; redact.Text does not
+// know which page text is a credential. Text of both is bounded and redacted.
+// A page with neither element is not echoed at all.
+func htmlErrorSummary(body string) string {
+	var parts []string
+	if m := htmlTitlePattern.FindStringSubmatch(body); m != nil {
+		if title := stripMarkupTags(m[1]); title != "" {
+			parts = append(parts, title)
+		}
+	}
+	if m := htmlFirstHeadingPattern.FindStringSubmatch(body); m != nil {
+		if heading := stripMarkupTags(m[1]); heading != "" {
+			parts = append(parts, heading)
+		}
+	}
+	if len(parts) == 0 {
+		return unrecognizedXMLErrorText
+	}
+	return boundedRedacted(strings.Join(parts, ": "))
+}
+
+// stripMarkupTags reduces an HTML fragment to its text: tags are dropped
 // and the remaining runs of whitespace collapse into single spaces.
 func stripMarkupTags(s string) string {
 	return strings.Join(strings.Fields(markupTagPattern.ReplaceAllString(s, " ")), " ")
