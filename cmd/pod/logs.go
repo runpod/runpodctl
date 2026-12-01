@@ -1,6 +1,10 @@
 package pod
 
 import (
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/runpod/runpodctl/internal/api"
@@ -25,7 +29,11 @@ start.
 
 without --follow this replays recent lines and exits as soon as they stop
 arriving. with --follow it keeps streaming, reconnecting on its own if the
-connection drops.`,
+connection drops.
+
+--follow first checks that the pod still exists: a terminated pod can never
+produce new lines, so it fails at once with not_found instead of streaming.
+a stopped pod still follows, since it can be started again.`,
 	Example: `  # last 100 lines, then exit
   runpodctl pod logs abc123
 
@@ -58,8 +66,52 @@ func runLogs(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	if logsFlags.Follow {
+		if err := checkPodFollowable(args[0]); err != nil {
+			return err
+		}
+	}
+
 	format := output.ParseFormat(cmd.Flag("output").Value.String())
 	// no discovery: a pod is exactly one log stream, and it keeps its id.
 	targets := []logstream.Target{{Path: api.PodLogsPath(args[0])}}
 	return logstream.Run(client, targets, opts, &logsFlags, format, nil)
+}
+
+// checkPodFollowable refuses to follow a pod that is gone. the log route would
+// answer it with a 404 anyway, but an agent that re-runs the command on exit
+// then polls a dead pod forever, so the error has to say plainly that a retry
+// cannot help. only a permanent answer blocks: a lookup that fails for a
+// transient reason (network, 429, 5xx) falls through to the stream, which has
+// its own reconnect handling.
+func checkPodFollowable(podID string) error {
+	client, err := api.NewClient()
+	if err != nil {
+		return err
+	}
+	pod, err := client.GetPod(podID, false, false)
+	if err != nil {
+		var apiErr *api.APIError
+		if errors.As(err, &apiErr) && apiErr.HTTPStatus() == http.StatusNotFound {
+			return podGoneError(podID, apiErr.HTTPStatus())
+		}
+		if api.IsPermanentStreamError(err) {
+			return err
+		}
+		return nil
+	}
+	// a user terminate is recorded as EXITED and the pod then 404s, so
+	// TERMINATED (outbid) is the only terminal status a read can still report.
+	if strings.EqualFold(pod.DesiredStatus, "TERMINATED") {
+		return podGoneError(podID, 0)
+	}
+	return nil
+}
+
+func podGoneError(podID string, status int) *api.APIError {
+	return &api.APIError{
+		Message: fmt.Sprintf("pod %s not found or terminated: it will never produce new logs, do not retry --follow", podID),
+		Code:    "not_found",
+		Status:  status,
+	}
 }

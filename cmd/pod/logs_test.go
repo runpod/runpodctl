@@ -1,8 +1,13 @@
 package pod
 
 import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/runpod/runpodctl/internal/api"
 )
 
 func TestLogsCmdRegistered(t *testing.T) {
@@ -46,5 +51,62 @@ func TestLogsCmdHelpExplainsSources(t *testing.T) {
 func TestLogsCmdTextIsLowercase(t *testing.T) {
 	if logsCmd.Short != strings.ToLower(logsCmd.Short) {
 		t.Errorf("short description is not lowercase: %q", logsCmd.Short)
+	}
+}
+
+// CON-2361: --follow on a terminated pod must fail with a permanent not_found
+// that tells the caller not to retry, and must not block on a transient lookup
+// failure.
+func TestCheckPodFollowable(t *testing.T) {
+	cases := []struct {
+		name     string
+		status   int
+		body     string
+		wantCode string
+	}{
+		{"missing pod is not_found", http.StatusNotFound, `{"error":"pod not found"}`, "not_found"},
+		{"terminated pod is not_found", http.StatusOK, `{"id":"pod-1","status":"TERMINATED"}`, "not_found"},
+		{"stopped pod still follows", http.StatusOK, `{"id":"pod-1","status":"EXITED"}`, ""},
+		{"running pod follows", http.StatusOK, `{"id":"pod-1","status":"RUNNING"}`, ""},
+		{"lookup 5xx falls through", http.StatusBadGateway, `{"error":"bad gateway"}`, ""},
+		{"auth failure is returned", http.StatusUnauthorized, `{"error":"unauthorized"}`, "unauthorized"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/pods/pod-1" {
+					t.Errorf("unexpected request %s", r.URL.Path)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			t.Setenv("RUNPOD_API_KEY", "test-key")
+			t.Setenv("RUNPOD_API_URL", server.URL)
+
+			err := checkPodFollowable("pod-1")
+			if tc.wantCode == "" {
+				if err != nil {
+					t.Fatalf("err = %v, want nil", err)
+				}
+				return
+			}
+			var apiErr *api.APIError
+			if !errors.As(err, &apiErr) || apiErr.ErrorCode() != tc.wantCode {
+				t.Fatalf("err = %v, want code %s", err, tc.wantCode)
+			}
+			if !api.IsPermanentStreamError(err) {
+				t.Errorf("err = %v is not permanent", err)
+			}
+			if tc.wantCode == "not_found" {
+				if !strings.Contains(err.Error(), "do not retry") {
+					t.Errorf("message %q does not say not to retry", err.Error())
+				}
+				if err.Error() != strings.ToLower(err.Error()) {
+					t.Errorf("message is not lowercase: %q", err.Error())
+				}
+			}
+		})
 	}
 }
