@@ -746,6 +746,8 @@ func TestIsFatalLogStreamError(t *testing.T) {
 		{"transport failure is transient", errors.New("connection reset"), false},
 		{"insecure api url refusal is fatal", fmt.Errorf("stream: %w", configenv.ErrInsecureAPIURL), true},
 		{"wrapped insecure api url refusal is fatal", fmt.Errorf("request failed: %w", fmt.Errorf("stream: %w", configenv.ErrInsecureAPIURL)), true},
+		{"request construction failure is fatal", &requestBuildError{err: fmt.Errorf("failed to create request: %w", errors.New("invalid control character in URL"))}, true},
+		{"wrapped request construction failure is fatal", fmt.Errorf("stream: %w", &requestBuildError{err: errors.New("bad url")}), true},
 	}
 
 	for _, testCase := range cases {
@@ -784,6 +786,24 @@ func TestStreamRejectsNonEventStreamSuccess(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "text/html") {
 		t.Errorf("error = %v, want it to name what came back instead", err)
+	}
+}
+
+// Regression: a request that cannot be built at all (a control character in the
+// configured api url) is permanent: the same target fails the same way on every
+// reconnect, so a --follow must end the stream rather than spin on a retry that
+// can never succeed.
+func TestStreamRequestBuildFailureIsPermanent(t *testing.T) {
+	client := newTestLogClient("https://exa\tmple.invalid")
+	err := client.stream(context.Background(), "/pods/p/logs", LogStreamOptions{}, "", func(LogEntry) error { return nil }, nil, nil)
+	if err == nil {
+		t.Fatal("expected a request construction failure")
+	}
+	if !IsPermanentStreamError(err) {
+		t.Fatalf("a deterministic build failure must be permanent, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "failed to create request") {
+		t.Fatalf("error = %v, want it to name the failing phase", err)
 	}
 }
 

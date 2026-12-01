@@ -630,7 +630,18 @@ func TestGetV2AllPagesFollowsCursorsAndStopsOnRepeat(t *testing.T) {
 // a repeated page cursor is server-supplied text: the walk-stop error must
 // quote only a bounded redacted excerpt, not a 10 KB credential-bearing value.
 func TestGetV2AllPagesRepeatedCursorIsBoundedAndRedacted(t *testing.T) {
-	bigCursor := strings.Repeat("c", 9000) + "X-Amz-Signature=deadbeef0123456789"
+	// the credential marker crosses the excerpt cut: truncation alone would
+	// leave a recognizable prefix of the signature value inside the excerpt, so
+	// only redaction-before-truncation removes it.
+	const (
+		sigPrefix = "X-Amz-Signature="
+		sigValue  = "deadbeef0123456789"
+	)
+	bigCursor := strings.Repeat("c", ErrorBodyExcerptBytes-len(sigPrefix)-len(sigValue)/2) + sigPrefix + sigValue + strings.Repeat("c", 9000)
+	valueStart := strings.Index(bigCursor, sigValue)
+	if valueStart >= ErrorBodyExcerptBytes || valueStart+len(sigValue) <= ErrorBodyExcerptBytes {
+		t.Fatalf("test premise: the signature value [%d,%d) must cross the excerpt cut at %d", valueStart, valueStart+len(sigValue), ErrorBodyExcerptBytes)
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if err := json.NewEncoder(w).Encode(map[string]any{
 			"items":      []int{1},
@@ -654,8 +665,13 @@ func TestGetV2AllPagesRepeatedCursorIsBoundedAndRedacted(t *testing.T) {
 	if len(err.Error()) > ErrorBodyExcerptBytes+256 {
 		t.Fatalf("error is %d bytes; expected the excerpt bound", len(err.Error()))
 	}
-	if strings.Contains(err.Error(), "deadbeef") || strings.Contains(err.Error(), bigCursor) {
+	if strings.Contains(err.Error(), bigCursor) {
 		t.Fatalf("error retains the raw cursor: %.200q...", err.Error())
+	}
+	for _, fragment := range []string{"deadbeef", "0123456789", sigValue[:4]} {
+		if strings.Contains(err.Error(), fragment) {
+			t.Fatalf("error retains signature fragment %q: %.200q...", fragment, err.Error())
+		}
 	}
 }
 

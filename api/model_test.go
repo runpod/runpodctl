@@ -739,6 +739,12 @@ func TestModelRepoUploadMalformedPartSizeBytesIsBoundedAndRedacted(t *testing.T)
 	// alone would leave a recognizable prefix ("deadbeef") inside the excerpt.
 	pad := strings.Repeat("y", errorBodyExcerptBytes-len("X-Amz-Signature=")-8)
 	payload := []byte(`{"partSizeBytes":"` + pad + marker + strings.Repeat("y", 9000) + `"}`)
+	// the padded placement must actually cross the cut: a value placed past it
+	// is dropped by truncation alone and the test stops proving redaction ran.
+	valueStart := len(pad) + len("X-Amz-Signature=")
+	if valueStart >= errorBodyExcerptBytes || valueStart+len("deadbeef0123456789") <= errorBodyExcerptBytes {
+		t.Fatalf("test premise: the signature value [%d,%d) must cross the excerpt cut at %d", valueStart, valueStart+len("deadbeef0123456789"), errorBodyExcerptBytes)
+	}
 
 	var upload ModelRepoUpload
 	err := upload.UnmarshalJSON(payload)

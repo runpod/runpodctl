@@ -1839,7 +1839,7 @@ func uploadModelFiles(files []modelFile, baseInput *api.CreateModelRepoUploadInp
 				return fail(fmt.Errorf("complete upload sessions: missing result for %s", uploadedFiles[i].RelativePath))
 			}
 			if strings.EqualFold(strings.TrimSpace(completion.Status), modelUploadSessionFailed) {
-				return fail(fmt.Errorf("upload of %s failed: the server finalized its session with status %s", uploadedFiles[i].RelativePath, completion.Status))
+				return fail(fmt.Errorf("upload of %s failed: the server finalized its session with status %s", uploadedFiles[i].RelativePath, boundedRedacted(completion.Status)))
 			}
 			uploadedFiles[i].SessionID = completion.SessionID
 			uploadedFiles[i].Status = completion.Status
@@ -2233,7 +2233,25 @@ func containsStorageErrorMarkup(body string) bool {
 // text. The names are S3 signing-error element names and nothing else uses
 // them, so an opening or closing tag of one in any of those encodings is
 // enough to withhold the body. Case-sensitive, like the structural scan.
-var storageSigningElementPattern = regexp.MustCompile(`(?:<|&lt;|\\u003[cC])/?(?:StringToSign(?:Bytes)?|CanonicalRequest(?:Bytes)?|SignatureProvided|AWSAccessKeyId)\b`)
+//
+// A gateway or proxy that escapes the document escapes the tag bracket too,
+// in more ways than the original two: it is recognized as a literal "<", a
+// named entity in any case (&lt; / &LT;, including one level of re-escaping
+// as &amp;lt;), a decimal or hex character reference (&#60; / &#x3c;), a JSON
+// unicode escape (\u003c) or a percent encoding (%3C), so a proxy page quoting
+// the body in any of those forms cannot smuggle signing material past the
+// scan into a title/h1 echo or a plain-text excerpt. Two carriers have no
+// bracket at all and are matched on the bare word instead: a JSON object key
+// naming the element ("StringToSign": ...), the shape an S3-compatible
+// gateway's JSON error body takes, and an assignment (StringToSign=...), the
+// query-string or config-style echo. Plain prose naming a signing field
+// ("check SignatureProvided against your key") matches none of these and
+// still comes through as a bounded excerpt.
+var storageSigningElementPattern = regexp.MustCompile(
+	`(?:<|(?i:&(?:amp;)?lt;)|&#0*60;|&#[xX]0*3[cC];|\\u003[cC]|%3[cC])/?` +
+		`(?:StringToSign(?:Bytes)?|CanonicalRequest(?:Bytes)?|SignatureProvided|AWSAccessKeyId)\b` +
+		`|"(?:StringToSign(?:Bytes)?|CanonicalRequest(?:Bytes)?|SignatureProvided|AWSAccessKeyId)"\s*:` +
+		`|(?:StringToSign(?:Bytes)?|CanonicalRequest(?:Bytes)?|SignatureProvided|AWSAccessKeyId)=`)
 
 // markupTagPattern matches one markup tag, for reducing a proxy's HTML error
 // page to its readable text.

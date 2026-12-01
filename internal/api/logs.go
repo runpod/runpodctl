@@ -294,8 +294,10 @@ func (c *LogClient) stream(ctx context.Context, path string, opts LogStreamOptio
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		// a *url.Error quotes the url verbatim, including any credentials in
-		// its query string; redact like the transport errors below.
-		return fmt.Errorf("failed to create request: %w", redact.Error(err))
+		// its query string; redact like the transport errors below. The failure
+		// is deterministic -- the same target cannot be built on any reconnect
+		// either -- so it is marked permanent for the follow loop.
+		return &requestBuildError{err: fmt.Errorf("failed to create request: %w", redact.Error(err))}
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	req.Header.Set("Accept", "text/event-stream")
@@ -512,6 +514,17 @@ func (e *sinkError) Error() string { return e.err.Error() }
 
 func (e *sinkError) Unwrap() error { return e.err }
 
+// requestBuildError marks a failure to construct the stream request itself (a
+// control character in the configured api url, an unparseable host). Unlike a
+// transport failure it cannot clear on its own: the same target fails the same
+// way on every reconnect, so IsPermanentStreamError treats it as permanent and
+// a follow ends instead of retrying forever.
+type requestBuildError struct{ err error }
+
+func (e *requestBuildError) Error() string { return e.err.Error() }
+
+func (e *requestBuildError) Unwrap() error { return e.err }
+
 // parseLogPayload decodes one data payload into an entry. A payload that is not
 // the documented json object is preserved verbatim under Raw rather than
 // dropped, so an api change is visible instead of silent.
@@ -580,6 +593,12 @@ func IsPermanentStreamError(err error) bool {
 	// same request meets the same refusal on every reconnect, so a --follow must
 	// end rather than spin. It is a plain sentinel, not an *APIError.
 	if errors.Is(err, configenv.ErrInsecureAPIURL) {
+		return true
+	}
+	// A request that cannot even be built fails identically on every reconnect,
+	// so it is as permanent as the rejections below despite carrying no status.
+	var buildErr *requestBuildError
+	if errors.As(err, &buildErr) {
 		return true
 	}
 	var apiErr *APIError
