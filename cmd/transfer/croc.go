@@ -1234,17 +1234,23 @@ func (c *Client) processMessageFileInfo(m message.Message) (done bool, err error
 	return
 }
 
+// pakeFailed marks a failed key exchange, which transfer reports as a
+// password mismatch. Relay and connection failures are returned as they are.
+func pakeFailed(err error) error {
+	return fmt.Errorf("pake not successful: %w", err)
+}
+
 func (c *Client) processMessagePake(m message.Message) (err error) {
 	var salt []byte
 	if c.Options.IsSender {
 		c.Pake, err = pake.InitCurve([]byte(c.Options.SharedSecret[5:]), 1, string(m.Bytes2))
 		if err != nil {
-			return
+			return pakeFailed(err)
 		}
 
 		err = c.Pake.Update(m.Bytes)
 		if err != nil {
-			return
+			return pakeFailed(err)
 		}
 
 		salt = make([]byte, 8)
@@ -1261,17 +1267,17 @@ func (c *Client) processMessagePake(m message.Message) (err error) {
 	} else {
 		err = c.Pake.Update(m.Bytes)
 		if err != nil {
-			return
+			return pakeFailed(err)
 		}
 		salt = m.Bytes2
 	}
 	key, err := c.Pake.SessionKey()
 	if err != nil {
-		return err
+		return pakeFailed(err)
 	}
 	c.Key, _, err = crypt.New(key, salt)
 	if err != nil {
-		return err
+		return pakeFailed(err)
 	}
 
 	host := c.Options.RelayAddress
@@ -1294,17 +1300,24 @@ func (c *Client) processMessagePake(m message.Message) (err error) {
 				return
 			}
 			c.conn[j+1] = conn
-			if !c.Options.IsSender {
-				go c.receiveData(j)
-			}
 		})
 	}
 	wg.Wait()
 	if relayErr := errors.Join(errs...); relayErr != nil {
+		for j := range c.Options.RelayPorts {
+			if c.conn[j+1] != nil {
+				c.conn[j+1].Close()
+				c.conn[j+1] = nil
+			}
+		}
 		return relayErr
 	}
 
 	if !c.Options.IsSender {
+		// only once every relay is up, so a failed connect leaves no reader
+		for j := range c.Options.RelayPorts {
+			go c.receiveData(j)
+		}
 		err = message.Send(c.conn[0], c.Key, message.Message{
 			Type:    message.TypeExternalIP,
 			Message: c.ExternalIP,
@@ -1360,9 +1373,6 @@ func (c *Client) processMessage(payload []byte) (done bool, err error) {
 		return
 	case message.TypePAKE:
 		err = c.processMessagePake(m)
-		if err != nil {
-			err = fmt.Errorf("pake not successful: %w", err)
-		}
 	case message.TypeExternalIP:
 		done, err = c.processExternalIP(m)
 	case message.TypeError:
