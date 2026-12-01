@@ -2136,6 +2136,18 @@ func containsStorageErrorMarkup(body string) bool {
 	}
 }
 
+// storageSigningElementPattern is the lexical backstop to
+// containsStorageErrorMarkup for the elements that carry signing material
+// (the string-to-sign, the canonical request, their byte dumps, the provided
+// signature and the access key id). The structural scan gives up at the first
+// malformed token, so a stray "<" in a plain-text prefix, unbalanced HTML
+// (<br>), JSON-escaped attribute quotes, or markup escaped as &lt; or \u003c
+// would otherwise hide such a document and send it down a path that echoes
+// text. The names are S3 signing-error element names and nothing else uses
+// them, so an opening or closing tag of one in any of those encodings is
+// enough to withhold the body. Case-sensitive, like the structural scan.
+var storageSigningElementPattern = regexp.MustCompile(`(?:<|&lt;|\\u003[cC])/?(?:StringToSign(?:Bytes)?|CanonicalRequest(?:Bytes)?|SignatureProvided|AWSAccessKeyId)\b`)
+
 // markupTagPattern matches one markup tag, for reducing a proxy's HTML error
 // page to its readable text.
 var markupTagPattern = regexp.MustCompile(`<[^>]*>`)
@@ -2180,8 +2192,11 @@ func summarizeStorageError(body string) string {
 	// redact.Text does not know them. storageXMLMarkerPattern carries the same
 	// conclusion for a body the strict decoder cannot read past (a bare '&' or
 	// '<' in the prefix, an HTML void tag), which would otherwise reach the
-	// plain-text or HTML path and echo the signature.
-	if containsStorageErrorMarkup(body) || storageXMLMarkerPattern.MatchString(body) {
+	// plain-text or HTML path and echo the signature. A body the structural
+	// scan cannot read past is withheld the same way when it names a signing
+	// element in one of the escaped forms the marker pattern cannot match (see
+	// storageSigningElementPattern).
+	if containsStorageErrorMarkup(body) || storageXMLMarkerPattern.MatchString(body) || storageSigningElementPattern.MatchString(body) {
 		if code, message := parseStorageErrorXML(body); code != "" || message != "" {
 			return redactedCodeMessage(code, message)
 		}
