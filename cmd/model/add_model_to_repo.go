@@ -1850,9 +1850,14 @@ const storageErrorElementNameAlternation = `Code|Message|ErrorResponse|Error|Str
 // HTML path, where redact.Text cannot see a bare signature. Matching an opening
 // or closing tag of a storage element anywhere in such a body routes it to the
 // structural scan instead, which echoes only <Code>/<Message> or the fixed
-// unrecognized text. Case-sensitive, like containsStorageErrorMarkup, so an
-// HTML page's <code>/<message> element is not mistaken for a storage one.
-var storageXMLMarkerPattern = regexp.MustCompile(`</?(?:` + storageErrorElementNameAlternation + `)[\s/>]`)
+// unrecognized text. The structural scan matches the local name, so a namespace
+// prefix marks the same document (<s3:Error>); the pattern allows one too, or a
+// prefixed document would slip past it. Case-sensitive, like
+// containsStorageErrorMarkup, so an HTML page's <code>/<message> element is not
+// mistaken for a storage one. Must stay in step with
+// storageErrorElementNames, which TestStorageXMLMarkerPatternCoversElementNames
+// pins.
+var storageXMLMarkerPattern = regexp.MustCompile(`</?(?:[\w.-]+:)?(?:` + storageErrorElementNameAlternation + `)[\s/>]`)
 
 // containsStorageErrorMarkup reports, structurally, whether body carries a
 // storage error element anywhere. Decoding stops at the first marker found or
