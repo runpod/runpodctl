@@ -1,3 +1,5 @@
+// Package transfer implements runpodctl send and receive: peer-to-peer file
+// transfer through croc relays.
 package transfer
 
 import (
