@@ -18,16 +18,16 @@ func createServer(t *testing.T, postStatus []int, posts *[]map[string]interface{
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/catalog/cpus":
+		case r.URL.Path == "/v2/catalog/cpus":
 			_, _ = io.WriteString(w, `{"cpus":[{"id":"cpu3c","availability":"NONE"},{"id":"cpu5g","availability":"MEDIUM"},{"id":"cpu3g","availability":"LOW"}]}`)
-		case r.URL.Path == "/catalog/gpus":
+		case r.URL.Path == "/v2/catalog/gpus":
 			if r.URL.Query().Get("countryCodes") != "DE" {
 				t.Errorf("countryCodes = %q", r.URL.Query().Get("countryCodes"))
 			}
 			_, _ = io.WriteString(w, `{"gpus":[{"id":"NVIDIA A40","dataCenters":[{"id":"EU-DE-1"},{"id":"EU-DE-2"}]},{"id":"NVIDIA L4","dataCenters":[{"id":"EU-DE-9"}]}]}`)
-		case r.URL.Path == "/catalog/datacenters":
+		case r.URL.Path == "/v2/catalog/datacenters":
 			_, _ = io.WriteString(w, `{"dataCenters":[{"id":"EU-DE-2"},{"id":"US-TX-3"}]}`)
-		case r.URL.Path == "/pods" && r.Method == http.MethodPost:
+		case r.URL.Path == "/v2/pods" && r.Method == http.MethodPost:
 			var body map[string]interface{}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			*posts = append(*posts, body)
@@ -160,9 +160,9 @@ func TestCreatePodV2CpuWalkStopsOnUnreadableReply(t *testing.T) {
 	posts := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/catalog/cpus":
+		case "/v2/catalog/cpus":
 			_, _ = io.WriteString(w, `{"cpus":[{"id":"cpu5g","availability":"HIGH"},{"id":"cpu3g","availability":"LOW"}]}`)
-		case "/pods":
+		case "/v2/pods":
 			posts++
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{"id":`) // truncated
@@ -258,7 +258,7 @@ func TestCreatePodV2CpuWalkOutcomes(t *testing.T) {
 	})
 	t.Run("empty catalog", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/catalog/cpus" {
+			if r.URL.Path != "/v2/catalog/cpus" {
 				t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 			}
 			_, _ = io.WriteString(w, `{"cpus":[]}`)

@@ -12,7 +12,7 @@ require (
 	github.com/fatih/color v1.16.0
 	github.com/google/shlex v0.0.0-20191202100458-e7afc7fbc510
 	github.com/olekukonko/tablewriter v0.0.5
-	github.com/runpod/go-sdk/v2 v2.2.0
+	github.com/runpod/go-sdk/v2 v2.3.0
 	github.com/schollz/croc/v9 v9.6.16
 	github.com/schollz/logger v1.2.0
 	github.com/schollz/pake/v3 v3.0.5

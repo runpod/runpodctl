@@ -73,7 +73,7 @@ func TestResolveLogTargetsExplicitWorkerSkipsAPI(t *testing.T) {
 // which one is broken -- that is the whole problem being solved.
 func TestResolveLogTargetsFansOutOverWorkers(t *testing.T) {
 	withV2Server(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/serverless/ep1/workers" {
+		if r.URL.Path != "/v2/serverless/ep1/workers" {
 			t.Errorf("unexpected path %q", r.URL.Path)
 		}
 		// the shape prod returns, captured live.

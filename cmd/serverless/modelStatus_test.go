@@ -89,7 +89,7 @@ func TestBuildModelStatusResultAssemblesReferencesAndPerWorkerDiagnostics(t *tes
 			}
 		},
 		func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/serverless/ep1/workers" {
+			if r.URL.Path != "/v2/serverless/ep1/workers" {
 				t.Fatalf("unexpected rest path %q", r.URL.Path)
 			}
 			fmt.Fprint(w, `{"workers":[{"id":"w1","status":"RUNNING"},{"id":"w2","status":"IDLE"}]}`)

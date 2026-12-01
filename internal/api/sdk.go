@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -17,70 +16,27 @@ import (
 	"github.com/runpod/runpodctl/internal/clierr"
 )
 
-// sdkPathPrefix is the prefix every path in the SDK's spec carries.
-const sdkPathPrefix = "/v2"
-
-// newSDK builds the generated SDK client on the cli's own transport, so the
-// requests go where they always went (RUNPOD_API_URL and restApiUrl include the
-// /v2 path the SDK adds itself) and retry exactly as before.
+// newSDK builds the generated SDK client with the SDK's request policy. The
+// SDK adds /v2 to every path itself and drops a trailing /v2 from the url.
 //
-// BREAKING: a rest api url that does not parse now fails when the client is
-// built, naming the url, instead of at the first rest call.
+// BREAKING: rest v2 calls retry the way the SDK does: up to 4 attempts, PUT
+// and DELETE retried like GET on a 429, 500, 502, 503, 504 or network error
+// (POST and PATCH still never are), and Retry-After honored up to 60s or just
+// under the timeout. A delete that succeeded but answered 5xx reports
+// not_found on the retry.
+//
+// BREAKING: a rest api url the SDK rejects (not an absolute http or https url,
+// or ending in another api version such as a REST v1 url) fails with the SDK's
+// message instead of a request error, and a url without /v2 gets it added
+// (the log streams still use the url as given).
 func newSDK(baseURL, apiKey, userAgent string, timeout time.Duration) (*runpod.Client, error) {
-	u, err := url.Parse(baseURL)
-	if err != nil {
-		return nil, fmt.Errorf("invalid rest api url %q: %w", baseURL, err)
-	}
-	basePath := strings.TrimRight(u.Path, "/")
-	u.Path, u.RawPath = "", ""
-
 	return runpod.New(
 		runpod.WithAPIKey(apiKey),
 		runpod.WithUserAgent(userAgent),
-		runpod.WithBaseURL(u.String()),
-		runpod.WithHTTPClient(&http.Client{
-			Timeout:       timeout,
-			CheckRedirect: noRedirects,
-			Transport:     &restTransport{base: http.DefaultTransport, basePath: basePath},
-		}),
+		runpod.WithBaseURL(baseURL),
+		runpod.WithTimeout(timeout),
+		runpod.WithNoRedirect(),
 	)
-}
-
-// restTransport moves the SDK's requests under the configured base path and
-// applies the cli's retry policy. The SDK's own retry layer is not used: it
-// replays POST and PATCH on a 429, and a rest v2 pod create can answer 429
-// after the pod was already made (see retryableStatus).
-type restTransport struct {
-	base     http.RoundTripper
-	basePath string
-}
-
-func (t *restTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	req = req.Clone(req.Context())
-	req.URL.Path = t.basePath + strings.TrimPrefix(req.URL.Path, sdkPathPrefix)
-	if req.URL.RawPath != "" {
-		req.URL.RawPath = t.basePath + strings.TrimPrefix(req.URL.RawPath, sdkPathPrefix)
-	}
-
-	for attempt := 1; ; attempt++ {
-		resp, err := t.base.RoundTrip(req)
-		var retry bool
-		var header http.Header
-		switch {
-		case err != nil:
-			// a network error may or may not have reached the server
-			retry = idempotentMethod(req.Method)
-		case retryableStatus(req.Method, resp.StatusCode):
-			retry, header = true, resp.Header
-		}
-		if !retry || !waitToRetry(req.Context(), header, attempt) {
-			return resp, err
-		}
-		if resp != nil {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-			_ = resp.Body.Close()
-		}
-	}
 }
 
 // sdkRequest makes one generated-client call.
@@ -104,6 +60,9 @@ func sdkCall[T any](c *Client, call sdkRequest) (*T, error) {
 // sdkSend is sdkCall for callers that need the raw 2xx body, e.g. a delete or a
 // response the cli checks for emptiness first.
 func (c *Client) sdkSend(call sdkRequest) ([]byte, error) {
+	if c.sdkErr != nil {
+		return nil, c.sdkErr
+	}
 	ctx, cancel := c.callContext()
 	defer cancel()
 	return sdkSendContext(ctx, c.sdk, call)

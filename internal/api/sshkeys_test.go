@@ -23,7 +23,7 @@ const (
 func sshKeyServer(t *testing.T, keys []string, puts *[][]string) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/account/ssh-keys" {
+		if r.URL.Path != "/v2/account/ssh-keys" {
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
 		switch r.Method {

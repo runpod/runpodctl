@@ -11,7 +11,7 @@ func TestGetLegacyPods_FillsMachineFromCatalog(t *testing.T) {
 	catalogReads := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/pods":
+		case "/v2/pods":
 			_, _ = w.Write([]byte(`{"pods":[
 				{"id":"gpu-pod","name":"a","status":"RUNNING","dataCenterId":"EU-RO-1","cost":0.5,
 				 "gpu":{"id":"NVIDIA A40","count":2,"vcpuCount":16,"memory":100}},
@@ -20,7 +20,7 @@ func TestGetLegacyPods_FillsMachineFromCatalog(t *testing.T) {
 				{"id":"odd-pod","name":"c","status":"RUNNING","dataCenterId":"US-TX-3",
 				 "gpu":{"id":"NVIDIA Unlisted","count":1}}
 			],"pagination":{"hasNextPage":false}}`))
-		case "/catalog/gpus":
+		case "/v2/catalog/gpus":
 			catalogReads++
 			_, _ = w.Write([]byte(`{"gpus":[{"id":"NVIDIA A40","name":"A40"}]}`))
 		default:

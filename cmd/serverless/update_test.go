@@ -97,11 +97,11 @@ func (s *updateServer) start(t *testing.T) {
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/catalog/gpus":
+		case r.URL.Path == "/v2/catalog/gpus":
 			_, _ = w.Write([]byte(`{"gpus":[]}`))
-		case r.URL.Path == "/serverless/ep-123" && r.Method == http.MethodGet:
+		case r.URL.Path == "/v2/serverless/ep-123" && r.Method == http.MethodGet:
 			_, _ = w.Write([]byte(s.endpoint))
-		case r.URL.Path == "/serverless/ep-123" && r.Method == http.MethodPatch:
+		case r.URL.Path == "/v2/serverless/ep-123" && r.Method == http.MethodPatch:
 			if err := json.NewDecoder(r.Body).Decode(&s.patchBody); err != nil {
 				t.Errorf("decode patch body: %v", err)
 			}
