@@ -18,6 +18,11 @@ without --follow this replays recent lines and exits as soon as they stop
 arriving. with --follow it keeps streaming, reconnecting on its own if the
 connection drops.
 
+--follow first checks that the pod still exists, and keeps checking while it
+streams: a terminated pod can never produce new lines, so the command fails
+with not_found instead of waiting forever. a stopped pod still follows, since
+it can be started again.
+
 ```
 runpodctl pod logs <pod-id> [flags]
 ```

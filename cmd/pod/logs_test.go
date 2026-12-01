@@ -143,10 +143,63 @@ func TestPodWatchOnlyEndsOnGone(t *testing.T) {
 			t.Setenv("RUNPOD_API_KEY", "test-key")
 			t.Setenv("RUNPOD_API_URL", server.URL)
 
-			err := podWatch("pod-1").Alive(context.Background())
+			alive := podWatch("pod-1").Alive
+			// one gone read is not a verdict: it takes podGoneReads in a row.
+			if err := alive(context.Background()); err != nil {
+				t.Fatalf("first poll ended the follow: %v", err)
+			}
+			err := alive(context.Background())
 			if (err != nil) != tc.wantGone {
 				t.Fatalf("err = %v, want gone=%v", err, tc.wantGone)
 			}
 		})
+	}
+}
+
+// CON-2361: a single 404 between healthy reads must not end a running follow
+// with "do not retry"; only consecutive gone reads do.
+func TestPodWatchNeedsConsecutiveGoneReads(t *testing.T) {
+	statuses := []int{http.StatusNotFound, http.StatusOK, http.StatusNotFound, http.StatusNotFound}
+	call := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		status := statuses[call]
+		call++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		body := `{"id":"pod-1","status":"RUNNING"}`
+		if status == http.StatusNotFound {
+			body = `{"error":"pod not found"}`
+		}
+		if _, err := fmt.Fprint(w, body); err != nil {
+			t.Errorf("write: %v", err)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("RUNPOD_API_KEY", "test-key")
+	t.Setenv("RUNPOD_API_URL", server.URL)
+
+	alive := podWatch("pod-1").Alive
+	for i, wantGone := range []bool{false, false, false, true} {
+		err := alive(context.Background())
+		if (err != nil) != wantGone {
+			t.Fatalf("poll %d: err = %v, want gone=%v", i+1, err, wantGone)
+		}
+	}
+}
+
+// CON-2361: a 404 from the log route itself (a snapshot of a deleted pod) gets
+// the same permanent "do not retry" message; other errors pass through.
+func TestPodLogsErrorMarksMissingPodPermanent(t *testing.T) {
+	err := podLogsError("pod-1", &api.APIError{Message: "not found", Status: http.StatusNotFound})
+	var apiErr *api.APIError
+	if !errors.As(err, &apiErr) || apiErr.ErrorCode() != "not_found" || !strings.Contains(err.Error(), "do not retry") {
+		t.Fatalf("err = %v, want a not_found that says not to retry", err)
+	}
+	other := &api.APIError{Message: "bad gateway", Status: http.StatusBadGateway}
+	if got := podLogsError("pod-1", other); !errors.Is(got, other) {
+		t.Fatalf("err = %v, want the 502 unchanged", got)
+	}
+	if got := podLogsError("pod-1", nil); got != nil {
+		t.Fatalf("err = %v, want nil", got)
 	}
 }

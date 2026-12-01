@@ -78,21 +78,44 @@ func runLogs(cmd *cobra.Command, args []string) error {
 	// a pod is exactly one log stream and keeps its id, so there is nothing to
 	// re-discover; the only thing to watch is whether the pod is still there.
 	targets := []logstream.Target{{Path: api.PodLogsPath(args[0])}}
-	return logstream.Run(client, targets, opts, &logsFlags, format, podWatch(args[0]))
+	return podLogsError(args[0], logstream.Run(client, targets, opts, &logsFlags, format, podWatch(args[0])))
 }
+
+// podLogsError gives a 404 from the log route the same permanent message as the
+// pod check. the ticket's 404 storm was agents re-running the command on a
+// terminated pod, and a bare 404 does not tell them that a retry cannot help.
+func podLogsError(podID string, err error) error {
+	var apiErr *api.APIError
+	if errors.As(err, &apiErr) && apiErr.HTTPStatus() == http.StatusNotFound {
+		return podGoneError(podID, apiErr.HTTPStatus())
+	}
+	return err
+}
+
+// podGoneReads is how many consecutive polls must find the pod gone before a
+// running follow ends, the same two-read rule the waits use: one 404 can be a
+// blip, and ending a healthy follow with "do not retry" would be wrong.
+const podGoneReads = 2
 
 // podWatch ends a follow once the pod is terminated. the log route does not
 // close when that happens (verified live: the stream sat open with no lines
 // for minutes after a terminate), so without it the command never returns.
-// only "gone" ends it; any other lookup failure is left to the stream.
+// only "gone" ends it; any other lookup failure is left to the stream. Alive is
+// called from one goroutine, so the miss counter needs no lock.
 func podWatch(podID string) *logstream.Discovery {
+	misses := 0
 	return &logstream.Discovery{
 		Alive: func(ctx context.Context) error {
 			err := checkPodFollowable(ctx, podID)
-			if isPodGone(err) {
-				return err
+			if !isPodGone(err) {
+				misses = 0
+				return nil
 			}
-			return nil
+			misses++
+			if misses < podGoneReads {
+				return nil
+			}
+			return err
 		},
 	}
 }
@@ -135,7 +158,7 @@ func checkPodFollowable(ctx context.Context, podID string) error {
 
 func podGoneError(podID string, status int) *api.APIError {
 	return &api.APIError{
-		Message: fmt.Sprintf("pod %s not found or terminated: it will never produce new logs, do not retry --follow", podID),
+		Message: fmt.Sprintf("pod %s not found or terminated: it will never produce new logs, do not retry", podID),
 		Code:    "not_found",
 		Status:  status,
 	}
