@@ -5,27 +5,41 @@
 package namefold
 
 import (
+	"strings"
+	"unicode/utf8"
+
 	"golang.org/x/text/cases"
+	"golang.org/x/text/language"
 	"golang.org/x/text/unicode/norm"
 )
 
-// Key is the index key under which two spellings that a filesystem may treat
-// as one name collide. It is unicode's canonical caseless match (D145),
-// NFD(fold(NFD(name))). The inner NFD comes first because folding does not
-// normalize, and APFS compares names normalization-insensitively, so
-// "é" and "é" are one file there. Then full unicode case folding;
-// strings.ToLower is not enough: it leaves ſ (U+017F) and ς (U+03C2) as they
-// are, while a case-insensitive filesystem reads them as s and σ.
+// Key is the index key under which spellings a filesystem may treat as one
+// name collide: unicode's canonical caseless match (D145), NFD(fold(NFD(s))).
+// APFS ignores normalization, and full folding catches ſ and ς, which
+// strings.ToLower leaves alone. The outer NFD is needed because folding can
+// emit marks out of order (ẗ folds to t+U+0308). Lowering first works around
+// x/text folding uppercase Cherokee to lowercase, the reverse of unicode.
 //
-// The outer NFD is needed because folding can expand a character into marks
-// out of canonical order: ẗ (U+1E97) folds to t+U+0308, so ẗ+horn folds to
-// t+diaeresis+horn while its alias T+horn+diaeresis folds to t+horn+diaeresis.
-// Without it those keys differ (found by FuzzFoldKey).
-//
-// The key over-approximates on purpose: full folding maps ß to ss, and a
-// case-insensitive filesystem that keeps normalization forms apart (NTFS) is
-// still treated as normalizing. Both only ever refuse.
+// The key over-approximates on purpose (ß matches ss, NTFS is treated as
+// normalizing): that only ever refuses.
 func Key(name string) string {
-	// a Caser is stateful and must not be shared between goroutines
-	return norm.NFD.String(cases.Fold().String(norm.NFD.String(name)))
+	if isASCII(name) {
+		return strings.ToLower(name) // what unicodeKey yields for ascii, far cheaper
+	}
+	return unicodeKey(name)
+}
+
+func unicodeKey(name string) string {
+	// casers are stateful and must not be shared between goroutines
+	lower := cases.Lower(language.Und).String(norm.NFD.String(name))
+	return norm.NFD.String(cases.Fold().String(lower))
+}
+
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
