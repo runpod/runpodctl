@@ -689,7 +689,14 @@ func TestDeleteVerifiedModelFilesSkipsInPlaceRewrite(t *testing.T) {
 
 	t.Run("size changed", func(t *testing.T) {
 		weights, files := setup(t)
+		scannedMtime := files[0].info.ModTime()
 		writeTestFile(t, weights, "rewritten and longer, never uploaded")
+		// pin the size half alone: the rewrite also bumps mtime, so restore the
+		// scan-time mtime. Removing the size comparison must now delete this
+		// file and fail the survival assertion below.
+		if err := os.Chtimes(weights, scannedMtime, scannedMtime); err != nil {
+			t.Fatalf("chtimes: %v", err)
+		}
 
 		deletedCount, _, _, delErr := deleteVerifiedModelFiles(files)
 		if delErr == nil || !strings.Contains(delErr.Error(), "its contents changed since the model directory was scanned") {

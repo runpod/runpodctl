@@ -1819,12 +1819,40 @@ const modelUploadErrorExcerptRunes = 256
 // the signature, access key id and string-to-sign in arbitrary other elements.
 const unrecognizedXMLErrorText = "unrecognized XML error response"
 
-// storageXMLMarkerPattern spots an S3-style error document buried in a body
-// that does not itself lead with markup (a proxy prepending plain text, or an
-// error document embedded in JSON), so a wrapper cannot hide one from the
-// structured path (which echoes only the allowlisted <Code> and <Message>
-// fields, never arbitrary other elements).
-var storageXMLMarkerPattern = regexp.MustCompile(`<\?xml[\s?]|<Error[\s>]`)
+// storageErrorElementNames are the element local names that mark a body as an
+// S3-style error document even when it carries no <?xml declaration and no
+// <Error> root, so a proxy prepending plain text or a JSON wrapper embedding
+// the document cannot route it to the plain-text path. A body carrying any of
+// them is parsed structurally, where only the allowlisted <Code>/<Message> text
+// comes out and every other element is dropped (the signature, access key id
+// and string-to-sign live in arbitrary ones). The comparison is case-sensitive
+// so an HTML page's <code> element is not mistaken for a storage <Code>.
+var storageErrorElementNames = map[string]bool{
+	"Code":              true,
+	"Message":           true,
+	"Error":             true,
+	"ErrorResponse":     true,
+	"StringToSign":      true,
+	"SignatureProvided": true,
+	"AWSAccessKeyId":    true,
+	"CanonicalRequest":  true,
+}
+
+// containsStorageErrorMarkup reports, structurally, whether body carries a
+// storage error element anywhere. Decoding stops at the first marker found or
+// the first malformed token, so no wrapper can hide a document from it.
+func containsStorageErrorMarkup(body string) bool {
+	dec := xml.NewDecoder(strings.NewReader(body))
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if start, ok := tok.(xml.StartElement); ok && storageErrorElementNames[start.Name.Local] {
+			return true
+		}
+	}
+}
 
 // markupTagPattern matches one markup tag, for reducing a proxy's HTML error
 // page to its readable text.
@@ -1861,25 +1889,28 @@ func summarizeStorageError(body string) string {
 	if body == "" {
 		return ""
 	}
-	if strings.HasPrefix(body, "<") {
-		// any markup-leading body is a storage-style error document or nothing:
-		// structurally parsed, only the allowlisted <Code>/<Message> text comes
-		// out. Unrecognized markup is never echoed at all — unknown elements
-		// can carry the access key id, signature and string-to-sign, and
-		// redact.Text does not know them. A recognized HTML page (a proxy's
-		// error document) alone keeps a text excerpt for diagnosis.
+	// A storage error document is recognized structurally, independently of the
+	// root it carries (<?xml, <Error>, <ErrorResponse>, or none at all), so a
+	// plain-text prefix or a JSON wrapper cannot send it down the plain-text
+	// path. Only the allowlisted <Code>/<Message> text is echoed; an
+	// unrecognized storage document is never echoed, because unknown elements
+	// can carry the access key id, signature and string-to-sign, and
+	// redact.Text does not know them.
+	if containsStorageErrorMarkup(body) {
 		if code, message := parseStorageErrorXML(body); code != "" || message != "" {
 			return redactedCodeMessage(code, message)
-		}
-		if looksLikeHTML(body) {
-			return boundedRedacted(stripMarkupTags(body))
 		}
 		return unrecognizedXMLErrorText
 	}
-	if storageXMLMarkerPattern.MatchString(body) {
-		if code, message := parseStorageErrorXML(body); code != "" || message != "" {
-			return redactedCodeMessage(code, message)
-		}
+	// A proxy's HTML error document alone keeps a readable excerpt for
+	// diagnosis. The storage scan runs first so an HTML page wrapping a storage
+	// error document cannot echo that document's element text.
+	if looksLikeHTML(body) {
+		return boundedRedacted(stripMarkupTags(body))
+	}
+	// Any other markup-leading body is neither HTML nor a recognized storage
+	// document: never echoed.
+	if strings.HasPrefix(body, "<") {
 		return unrecognizedXMLErrorText
 	}
 	// plain text or JSON (e.g. {"message":"expected <Part> elements"}): a
