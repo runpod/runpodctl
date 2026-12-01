@@ -181,6 +181,22 @@ func TestModelUploadErrorSnippet(t *testing.T) {
 		{"HTML page wrapping a storage error document",
 			`<html><body><Error><StringToSign>deadbeef</StringToSign></Error></body></html>`,
 			unrecognizedXMLErrorText, []string{"deadbeef", "StringToSign"}},
+		// the strict decode stops at the first malformed token, so each of these
+		// hides the storage document from the structural scan; the lexical
+		// backstop on the storage element names must keep the body from being
+		// echoed.
+		{"storage document after a bare '&' in a plain-text prefix",
+			`upstream failed & retrying <Error><Code>AccessDenied</Code><SignatureProvided>deadbeefcafe</SignatureProvided></Error>`,
+			unrecognizedXMLErrorText, []string{"deadbeefcafe", "SignatureProvided"}},
+		{"storage document after a stray '<' in a plain-text prefix",
+			`proxy said 1 < 2 <Error><SignatureProvided>deadbeefcafe</SignatureProvided></Error>`,
+			unrecognizedXMLErrorText, []string{"deadbeefcafe", "SignatureProvided"}},
+		{"HTML page with a void tag wrapping a storage document",
+			`<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><Error><StringToSign>deadbeefcafe</StringToSign></Error></body></html>`,
+			unrecognizedXMLErrorText, []string{"deadbeefcafe", "StringToSign"}},
+		{"HTML page with an entity before a storage document",
+			`<html><head><meta charset="utf-8"></head><body>&nbsp;<Error><StringToSign>deadbeefcafe</StringToSign></Error></body></html>`,
+			unrecognizedXMLErrorText, []string{"deadbeefcafe", "StringToSign"}},
 		{"malformed xml without code or message", `<Error><StringToSign>deadbeef</Str`,
 			unrecognizedXMLErrorText, []string{"deadbeef"}},
 		{"leading whitespace before the error document", "  \n<Error><Code>AccessDenied</Code></Error>",
@@ -195,6 +211,11 @@ func TestModelUploadErrorSnippet(t *testing.T) {
 			"502 Bad Gateway", []string{"<html>", "<title>", "<body>"}},
 		{"json body keeps its angle-bracket text", `{"message":"expected <Part> elements in request"}`,
 			`{"message":"expected <Part> elements in request"}`, nil},
+		// a bare Code start element routes the body to the storage scan even in
+		// JSON prose, where nothing is decoded; the diagnostic text is withheld
+		// rather than echoed, which is accepted (no signing material can leak).
+		{"json text naming a Code element is withheld", `{"message":"missing <Code> element"}`,
+			unrecognizedXMLErrorText, nil},
 		{"code text carrying a signed url", `<Error><Code>Bad</Code><Message>see https://h.example/k` + strings.ReplaceAll(testPresignedQuery, "&", "&amp;") + `</Message></Error>`,
 			"Bad: see https://h.example/k", []string{"deadbeef", "AKIAEXAMPLE"}},
 	}
