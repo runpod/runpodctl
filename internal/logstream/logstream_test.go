@@ -872,3 +872,92 @@ func TestRunCapCountsLiveStreamsNotSeenWorkers(t *testing.T) {
 		t.Fatalf("the worker that appeared after %d replaced workers was never streamed; output was:\n%s", churn, out)
 	}
 }
+
+// CON-2361: the log routes never close, so a follow on a pod that is terminated
+// mid-stream sat open forever (observed live). Alive returning an error has to
+// end the follow with that error.
+func TestRunEndsFollowWhenAliveReportsGone(t *testing.T) {
+	stop := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// headers and then nothing, which is what a terminated pod's route does.
+		w.Header().Set("Content-Type", "text/event-stream")
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-stop:
+		}
+	}))
+	t.Cleanup(func() {
+		close(stop)
+		server.Close()
+	})
+
+	t.Setenv(configenv.RESTURLEnv, server.URL)
+	t.Setenv(configenv.APIKeyEnv, "test-key")
+	client, err := api.NewLogClient()
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+
+	gone := &api.APIError{Message: "pod gone", Code: "not_found"}
+	var mu sync.Mutex
+	polls := 0
+	discovery := &Discovery{
+		Interval: 20 * time.Millisecond,
+		Alive: func(context.Context) error {
+			mu.Lock()
+			defer mu.Unlock()
+			polls++
+			if polls < 3 {
+				return nil // still there for the first polls
+			}
+			return gone
+		},
+	}
+
+	targets := []Target{{Path: api.PodLogsPath("pod-1")}}
+	finished := make(chan error, 1)
+	go func() {
+		var runErr error
+		_ = captureStdout(t, func() {
+			runErr = Run(client, targets, api.LogStreamOptions{}, &Flags{Follow: true}, output.FormatJSON, discovery)
+		})
+		finished <- runErr
+	}()
+
+	select {
+	case err := <-finished:
+		if !errors.Is(err, gone) {
+			t.Fatalf("Run returned %v, want the Alive error", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("Run never returned: the follow outlived a pod that Alive reported gone")
+	}
+}
+
+// Alive is only consulted under --follow: a snapshot ends on its own.
+func TestRunIgnoresAliveWithoutFollow(t *testing.T) {
+	server := sseServer(t, 2)
+	t.Setenv(configenv.RESTURLEnv, server.URL)
+	t.Setenv(configenv.APIKeyEnv, "test-key")
+	client, err := api.NewLogClient()
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	discovery := &Discovery{
+		Interval: time.Millisecond,
+		Alive: func(context.Context) error {
+			t.Error("Alive called without --follow")
+			return nil
+		},
+	}
+	var runErr error
+	_ = captureStdout(t, func() {
+		runErr = Run(client, []Target{{Path: api.PodLogsPath("pod-1")}}, api.LogStreamOptions{}, &Flags{MaxWait: 200 * time.Millisecond}, output.FormatJSON, discovery)
+	})
+	if runErr != nil {
+		t.Fatalf("Run: %v", runErr)
+	}
+}

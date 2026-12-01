@@ -147,7 +147,13 @@ type Discovery struct {
 	// Refresh returns the currently addressable targets. A failure is transient
 	// (the endpoint is still there, the poll just did not land), so it is reported
 	// and retried rather than ending the command.
+	// It may be nil when the target set is fixed (a pod is one stream).
 	Refresh func(context.Context) ([]Target, error)
+	// Alive, when set, is polled on the same interval and ends the follow with
+	// its error once it returns one. it must only return an error for a resource
+	// that is permanently gone: the log routes never close, so a follow on a
+	// terminated pod would otherwise sit open forever with nothing to read.
+	Alive func(context.Context) error
 	// Interval is how often to re-resolve. Zero means DefaultDiscoveryInterval.
 	Interval time.Duration
 }
@@ -209,6 +215,7 @@ func Run(client *api.LogClient, targets []Target, opts api.LogStreamOptions, fla
 	// workers once 32 ids had ever existed -- while the stderr note claimed 32
 	// streams were open, most of them long since ended.
 	var mu sync.Mutex
+	var goneErr error
 	streamErrs := make([]error, 0, len(targets))
 	seen := make(map[string]bool, len(targets))
 	live := 0
@@ -279,11 +286,7 @@ func Run(client *api.LogClient, targets []Target, opts api.LogStreamOptions, fla
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			interval := discovery.Interval
-			if interval <= 0 {
-				interval = DefaultDiscoveryInterval
-			}
-			ticker := time.NewTicker(interval)
+			ticker := time.NewTicker(discoveryInterval(discovery))
 			defer ticker.Stop()
 
 			for {
@@ -338,6 +341,29 @@ func Run(client *api.LogClient, targets []Target, opts api.LogStreamOptions, fla
 		}()
 	}
 
+	if flags.Follow && discovery != nil && discovery.Alive != nil {
+		// holds a WaitGroup slot like the discovery loop; cancel() ends every
+		// stream, so the slot is released and entries closes.
+		wg.Go(func() {
+			ticker := time.NewTicker(discoveryInterval(discovery))
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+				if err := discovery.Alive(ctx); err != nil && ctx.Err() == nil {
+					mu.Lock()
+					goneErr = err
+					mu.Unlock()
+					cancel()
+					return
+				}
+			}
+		})
+	}
+
 	go func() {
 		wg.Wait()
 		close(entries)
@@ -362,7 +388,18 @@ func Run(client *api.LogClient, targets []Target, opts api.LogStreamOptions, fla
 
 	mu.Lock()
 	defer mu.Unlock()
+	if goneErr != nil {
+		return goneErr
+	}
 	return combineStreamErrors(streamErrs)
+}
+
+// discoveryInterval is the poll interval for d, defaulting when unset.
+func discoveryInterval(d *Discovery) time.Duration {
+	if d.Interval <= 0 {
+		return DefaultDiscoveryInterval
+	}
+	return d.Interval
 }
 
 // combineStreamErrors decides what a partially failed fan-in means.

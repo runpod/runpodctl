@@ -1,15 +1,16 @@
 package pod
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/runpod/runpodctl/internal/api"
 	"github.com/runpod/runpodctl/internal/logstream"
 	"github.com/runpod/runpodctl/internal/output"
+	"github.com/runpod/runpodctl/internal/podstate"
 
 	"github.com/spf13/cobra"
 )
@@ -31,9 +32,10 @@ without --follow this replays recent lines and exits as soon as they stop
 arriving. with --follow it keeps streaming, reconnecting on its own if the
 connection drops.
 
---follow first checks that the pod still exists: a terminated pod can never
-produce new lines, so it fails at once with not_found instead of streaming.
-a stopped pod still follows, since it can be started again.`,
+--follow first checks that the pod still exists, and keeps checking while it
+streams: a terminated pod can never produce new lines, so the command fails
+with not_found instead of waiting forever. a stopped pod still follows, since
+it can be started again.`,
 	Example: `  # last 100 lines, then exit
   runpodctl pod logs abc123
 
@@ -67,15 +69,37 @@ func runLogs(cmd *cobra.Command, args []string) error {
 	}
 
 	if logsFlags.Follow {
-		if err := checkPodFollowable(args[0]); err != nil {
+		if err := checkPodFollowable(cmd.Context(), args[0]); err != nil {
 			return err
 		}
 	}
 
 	format := output.ParseFormat(cmd.Flag("output").Value.String())
-	// no discovery: a pod is exactly one log stream, and it keeps its id.
+	// a pod is exactly one log stream and keeps its id, so there is nothing to
+	// re-discover; the only thing to watch is whether the pod is still there.
 	targets := []logstream.Target{{Path: api.PodLogsPath(args[0])}}
-	return logstream.Run(client, targets, opts, &logsFlags, format, nil)
+	return logstream.Run(client, targets, opts, &logsFlags, format, podWatch(args[0]))
+}
+
+// podWatch ends a follow once the pod is terminated. the log route does not
+// close when that happens (verified live: the stream sat open with no lines
+// for minutes after a terminate), so without it the command never returns.
+// only "gone" ends it; any other lookup failure is left to the stream.
+func podWatch(podID string) *logstream.Discovery {
+	return &logstream.Discovery{
+		Alive: func(ctx context.Context) error {
+			err := checkPodFollowable(ctx, podID)
+			if isPodGone(err) {
+				return err
+			}
+			return nil
+		},
+	}
+}
+
+func isPodGone(err error) bool {
+	var apiErr *api.APIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "not_found"
 }
 
 // checkPodFollowable refuses to follow a pod that is gone. the log route would
@@ -84,12 +108,12 @@ func runLogs(cmd *cobra.Command, args []string) error {
 // cannot help. only a permanent answer blocks: a lookup that fails for a
 // transient reason (network, 429, 5xx) falls through to the stream, which has
 // its own reconnect handling.
-func checkPodFollowable(podID string) error {
+func checkPodFollowable(ctx context.Context, podID string) error {
 	client, err := api.NewClient()
 	if err != nil {
 		return err
 	}
-	pod, err := client.GetPod(podID, false, false)
+	pod, err := client.GetPodContext(ctx, podID)
 	if err != nil {
 		var apiErr *api.APIError
 		if errors.As(err, &apiErr) && apiErr.HTTPStatus() == http.StatusNotFound {
@@ -102,7 +126,8 @@ func checkPodFollowable(podID string) error {
 	}
 	// a user terminate is recorded as EXITED and the pod then 404s, so
 	// TERMINATED (outbid) is the only terminal status a read can still report.
-	if strings.EqualFold(pod.DesiredStatus, "TERMINATED") {
+	state := podstate.Derive(podstate.Signals{DesiredStatus: pod.DesiredStatus})
+	if state.Status == podstate.StatusTerminated {
 		return podGoneError(podID, 0)
 	}
 	return nil

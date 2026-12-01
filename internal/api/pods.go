@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -140,6 +141,16 @@ func (c *Client) GetPod(podID string, includeMachine, includeNetworkVolume bool)
 		pod.NetworkVolume = volume
 	}
 	return &pod, nil
+}
+
+// GetPodContext reads one pod bound to ctx, without the machine or network
+// volume lookups GetPod can add.
+func (c *Client) GetPodContext(ctx context.Context, podID string) (*Pod, error) {
+	data, err := c.GetV2Context(ctx, "/pods/"+url.PathEscape(podID), nil)
+	if err != nil {
+		return nil, err
+	}
+	return parseV2Pod(data)
 }
 
 // v2PodUpdate is the rest v2 pod PATCH body.

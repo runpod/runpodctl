@@ -1,7 +1,9 @@
 package pod
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -79,13 +81,15 @@ func TestCheckPodFollowable(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tc.status)
-				_, _ = w.Write([]byte(tc.body))
+				if _, err := fmt.Fprint(w, tc.body); err != nil {
+					t.Errorf("write: %v", err)
+				}
 			}))
 			defer server.Close()
 			t.Setenv("RUNPOD_API_KEY", "test-key")
 			t.Setenv("RUNPOD_API_URL", server.URL)
 
-			err := checkPodFollowable("pod-1")
+			err := checkPodFollowable(context.Background(), "pod-1")
 			if tc.wantCode == "" {
 				if err != nil {
 					t.Fatalf("err = %v, want nil", err)
@@ -106,6 +110,42 @@ func TestCheckPodFollowable(t *testing.T) {
 				if err.Error() != strings.ToLower(err.Error()) {
 					t.Errorf("message is not lowercase: %q", err.Error())
 				}
+			}
+		})
+	}
+}
+
+// CON-2361: mid-follow, only a pod that is gone may end the stream; a
+// transient or auth failure of the poll is left to the stream itself.
+func TestPodWatchOnlyEndsOnGone(t *testing.T) {
+	cases := []struct {
+		name     string
+		status   int
+		body     string
+		wantGone bool
+	}{
+		{"deleted pod ends", http.StatusNotFound, `{"error":"pod not found"}`, true},
+		{"terminated pod ends", http.StatusOK, `{"id":"pod-1","status":"TERMINATED"}`, true},
+		{"stopped pod keeps going", http.StatusOK, `{"id":"pod-1","status":"EXITED"}`, false},
+		{"5xx keeps going", http.StatusBadGateway, `{"error":"bad gateway"}`, false},
+		{"401 keeps going", http.StatusUnauthorized, `{"error":"unauthorized"}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				if _, err := fmt.Fprint(w, tc.body); err != nil {
+					t.Errorf("write: %v", err)
+				}
+			}))
+			defer server.Close()
+			t.Setenv("RUNPOD_API_KEY", "test-key")
+			t.Setenv("RUNPOD_API_URL", server.URL)
+
+			err := podWatch("pod-1").Alive(context.Background())
+			if (err != nil) != tc.wantGone {
+				t.Fatalf("err = %v, want gone=%v", err, tc.wantGone)
 			}
 		})
 	}
