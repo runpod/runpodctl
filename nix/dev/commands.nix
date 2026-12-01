@@ -86,7 +86,7 @@ let
     };
     check-race = {
       group = "check";
-      description = "unit tests under the race detector (cmd/transfer races in croc today)";
+      description = "unit tests under the race detector";
       runtimeInputs = goTools ++ [
         pkgs.openssh
         pkgs.rsync

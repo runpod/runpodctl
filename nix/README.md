@@ -73,7 +73,6 @@ You get Go (the version pinned in `nix/versions.nix`, with `GOTOOLCHAIN=local` s
 | `static-analysis-measure` | every static analysis tool's raw output, run once |
 | `static-analysis-report` | `report.md` and `report.json` built from the measure |
 | `staticreport` | the Go tool (`tools/staticreport`) behind the baseline and the report |
-| `go-test-race` | the race detector, linux only, **not gated** (see below) |
 
 The images are streamed, not stored:
 
@@ -96,6 +95,7 @@ The API key is passed at run time and never baked into a layer.
 | `gofmt` | `gofmt -l .` prints nothing |
 | `go-mod-verify` | `go mod verify` against the module cache |
 | `go-test` | `go test -count=1 -cover ./...`, with real openssh and rsync |
+| `go-test-race` | the same under the race detector (linux only) |
 | `fuzz-seeds` | every `Fuzz*` target's seeds and committed `testdata/fuzz/` crashers |
 | `cli-help-smoke` | `--help` for every command the binary lists; no error object on stdout |
 | `version-stamp` | the binary reports the flake's commit |
@@ -104,7 +104,7 @@ The API key is passed at run time and never baked into a layer.
 | `shellcheck` | every `*.sh`, and no `# shellcheck disable` anywhere |
 | `actionlint` | every workflow |
 
-`go-test-race` is a package rather than a check: `cmd/transfer`'s tests race inside upstream croc's global logger. It is gated once that is fixed; until then the integration test expects it to fail.
+A check that is known to fail can be listed in `ungatedGoChecks` with its reason: it becomes a package rather than a check, and the integration test expects it to fail until it is gated.
 
 A single check, with its log:
 

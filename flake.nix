@@ -23,8 +23,6 @@
 #   static-analysis-measure   every static analysis tool's raw output, run once
 #   static-analysis-report    report.md + report.json built from the measure
 #   staticreport              the go tool behind the baseline and the report
-#   go-test-race              (linux) the race detector; not gated, see
-#                               nix/checks/default.nix
 #
 # ---- checks: nix flake check -L, or nix build .#checks.<system>.<name> ------
 #
@@ -32,6 +30,7 @@
 #   gofmt           gofmt -l . prints nothing
 #   go-mod-verify   go mod verify against the module cache
 #   go-test         go test -count=1 -cover ./..., with real openssh and rsync
+#   go-test-race    (linux) the same under the race detector
 #   fuzz-seeds      every Fuzz* target's seeds and committed crashers
 #   cli-help-smoke  --help for every command; no error object on stdout
 #   version-stamp   the binary reports the flake's commit
