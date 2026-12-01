@@ -1838,9 +1838,27 @@ var storageErrorElementNames = map[string]bool{
 	"CanonicalRequest":  true,
 }
 
+// storageErrorElementNameAlternation spells storageErrorElementNames as a
+// regexp alternation for storageXMLMarkerPattern; the two must stay in step.
+// ErrorResponse precedes Error so the longer name wins the alternation.
+const storageErrorElementNameAlternation = `Code|Message|ErrorResponse|Error|StringToSign|SignatureProvided|AWSAccessKeyId|CanonicalRequest`
+
+// storageXMLMarkerPattern is the lexical backstop to containsStorageErrorMarkup.
+// The strict decoder gives up at the first malformed token, so a bare '&' or '<'
+// in a plain-text prefix, or an HTML page's void tags (<meta>, <br>), hide the
+// document from the structural scan and let the body reach the plain-text or
+// HTML path, where redact.Text cannot see a bare signature. Matching an opening
+// or closing tag of a storage element anywhere in such a body routes it to the
+// structural scan instead, which echoes only <Code>/<Message> or the fixed
+// unrecognized text. Case-sensitive, like containsStorageErrorMarkup, so an
+// HTML page's <code>/<message> element is not mistaken for a storage one.
+var storageXMLMarkerPattern = regexp.MustCompile(`</?(?:` + storageErrorElementNameAlternation + `)[\s/>]`)
+
 // containsStorageErrorMarkup reports, structurally, whether body carries a
 // storage error element anywhere. Decoding stops at the first marker found or
-// the first malformed token, so no wrapper can hide a document from it.
+// the first malformed token, so it sees a document only while the body stays
+// well-formed; storageXMLMarkerPattern is the lexical backstop for the bodies
+// it stops short of.
 func containsStorageErrorMarkup(body string) bool {
 	dec := xml.NewDecoder(strings.NewReader(body))
 	for {
@@ -1895,8 +1913,11 @@ func summarizeStorageError(body string) string {
 	// path. Only the allowlisted <Code>/<Message> text is echoed; an
 	// unrecognized storage document is never echoed, because unknown elements
 	// can carry the access key id, signature and string-to-sign, and
-	// redact.Text does not know them.
-	if containsStorageErrorMarkup(body) {
+	// redact.Text does not know them. storageXMLMarkerPattern carries the same
+	// conclusion for a body the strict decoder cannot read past (a bare '&' or
+	// '<' in the prefix, an HTML void tag), which would otherwise reach the
+	// plain-text or HTML path and echo the signature.
+	if containsStorageErrorMarkup(body) || storageXMLMarkerPattern.MatchString(body) {
 		if code, message := parseStorageErrorXML(body); code != "" || message != "" {
 			return redactedCodeMessage(code, message)
 		}
