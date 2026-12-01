@@ -13,12 +13,14 @@ import (
 
 	runpod "github.com/runpod/go-sdk/v2"
 	"github.com/runpod/go-sdk/v2/lib/types"
+	"github.com/runpod/go-sdk/v2/transport"
 )
 
-func TestSDKRequestsKeepConfiguredBasePath(t *testing.T) {
+func TestSDKRequestsGoUnderV2(t *testing.T) {
 	for _, tc := range []struct{ base, want string }{
-		{"", "/network-volumes/vol-1"},
+		{"", "/v2/network-volumes/vol-1"},
 		{"/v2", "/v2/network-volumes/vol-1"},
+		{"/proxy", "/proxy/v2/network-volumes/vol-1"},
 		{"/proxy/v2/", "/proxy/v2/network-volumes/vol-1"},
 	} {
 		var got string
@@ -49,8 +51,8 @@ func TestSDKRetryPolicy(t *testing.T) {
 		call     func(c *Client) error
 		attempts int32
 	}{
-		{"get 503 is retried", http.StatusServiceUnavailable, func(c *Client) error { _, err := c.GetNetworkVolume("vol-1"); return err }, maxRetryAttempts},
-		{"get 429 is retried", http.StatusTooManyRequests, func(c *Client) error { _, err := c.GetNetworkVolume("vol-1"); return err }, maxRetryAttempts},
+		{"get 503 is retried", http.StatusServiceUnavailable, func(c *Client) error { _, err := c.GetNetworkVolume("vol-1"); return err }, transport.DefaultMaxAttempts},
+		{"get 429 is retried", http.StatusTooManyRequests, func(c *Client) error { _, err := c.GetNetworkVolume("vol-1"); return err }, transport.DefaultMaxAttempts},
 		{"post 429 is not retried", http.StatusTooManyRequests, func(c *Client) error {
 			_, err := c.CreateNetworkVolume(&NetworkVolumeCreateRequest{Name: "v", Size: 10, DataCenterID: "EU-RO-1"})
 			return err
@@ -59,10 +61,9 @@ func TestSDKRetryPolicy(t *testing.T) {
 			_, err := c.UpdateNetworkVolume("vol-1", &NetworkVolumeUpdateRequest{Name: "v"})
 			return err
 		}, 1},
-		{"delete 429 is not retried", http.StatusTooManyRequests, func(c *Client) error { return c.DeleteNetworkVolume("vol-1") }, 1},
+		{"delete 429 is retried", http.StatusTooManyRequests, func(c *Client) error { return c.DeleteNetworkVolume("vol-1") }, transport.DefaultMaxAttempts},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			withFastRetry(t)
 			var n atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				n.Add(1)
@@ -197,7 +198,7 @@ func TestSDKEscapesEncodedDotsInIDs(t *testing.T) {
 			t.Fatalf("id %q: %v", id, err)
 		}
 	}
-	want := []string{"/network-volumes/%252e", "/network-volumes/%252e%252e", "/network-volumes/a%252fb"}
+	want := []string{"/v2/network-volumes/%252e", "/v2/network-volumes/%252e%252e", "/v2/network-volumes/a%252fb"}
 	if !reflect.DeepEqual(paths, want) {
 		t.Fatalf("paths = %q, want %q", paths, want)
 	}

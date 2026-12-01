@@ -19,7 +19,7 @@ func intPtr(v int) *int {
 func TestListTemplates(t *testing.T) {
 	pages := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/templates" {
+		if r.URL.Path != "/v2/templates" {
 			t.Errorf("expected /templates, got %s", r.URL.Path)
 		}
 		pages++
@@ -47,7 +47,7 @@ func TestListTemplates(t *testing.T) {
 
 func TestGetTemplate(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/templates/tpl-123" {
+		if r.URL.Path != "/v2/templates/tpl-123" {
 			t.Errorf("expected /templates/tpl-123, got %s", r.URL.Path)
 		}
 		_, _ = io.WriteString(w, `{"id":"tpl-123","name":"my-template","image":"runpod/pytorch",
@@ -82,8 +82,8 @@ func TestGetTemplate(t *testing.T) {
 
 func TestCreateTemplate(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/templates" {
-			t.Errorf("expected POST /templates, got %s %s", r.Method, r.URL.Path)
+		if r.Method != http.MethodPost || r.URL.Path != "/v2/templates" {
+			t.Errorf("expected POST /v2/templates, got %s %s", r.Method, r.URL.Path)
 		}
 		var body map[string]interface{}
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -130,8 +130,8 @@ func TestUpdateTemplate(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPatch || r.URL.Path != "/templates/tpl-123" {
-					t.Errorf("expected PATCH /templates/tpl-123, got %s %s", r.Method, r.URL.Path)
+				if r.Method != http.MethodPatch || r.URL.Path != "/v2/templates/tpl-123" {
+					t.Errorf("expected PATCH /v2/templates/tpl-123, got %s %s", r.Method, r.URL.Path)
 				}
 				var body map[string]interface{}
 				_ = json.NewDecoder(r.Body).Decode(&body)
@@ -157,8 +157,8 @@ func TestUpdateTemplate(t *testing.T) {
 
 func TestDeleteTemplate(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodDelete || r.URL.Path != "/templates/tpl-123" {
-			t.Errorf("expected DELETE /templates/tpl-123, got %s %s", r.Method, r.URL.Path)
+		if r.Method != http.MethodDelete || r.URL.Path != "/v2/templates/tpl-123" {
+			t.Errorf("expected DELETE /v2/templates/tpl-123, got %s %s", r.Method, r.URL.Path)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -246,6 +246,7 @@ func TestGetTemplateFallsBackToGraphQLOnlyOnNotFound(t *testing.T) {
 		wantFallback bool
 	}{{http.StatusNotFound, true}, {http.StatusServiceUnavailable, false}, {http.StatusUnauthorized, false}} {
 		v2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "0") // skip the SDK's retry backoff
 			w.WriteHeader(tc.status)
 			_, _ = io.WriteString(w, `{"error":"nope"}`)
 		}))
@@ -277,13 +278,13 @@ func TestGetTemplateFallsBackToGraphQLOnlyOnNotFound(t *testing.T) {
 func TestListAllTemplates(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/catalog/templates":
+		case "/v2/catalog/templates":
 			if got := r.URL.Query().Get("source"); got != "official" {
 				t.Errorf("catalog source = %q, want official", got)
 			}
 			_, _ = io.WriteString(w, `{"templates":[{"id":"off-1","name":"official","image":"runpod/pytorch",
 				"ports":["8888/http"],"env":{"A":"1"},"cmd":["run"],"disk":20,"public":true,"category":"NVIDIA"}]}`)
-		case "/templates":
+		case "/v2/templates":
 			_, _ = io.WriteString(w, `{"templates":[{"id":"mine-2","name":"zeta","image":"img:2"},
 				{"id":"mine-1","name":"Alpha","image":"img:1"}]}`)
 		default:

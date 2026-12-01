@@ -23,7 +23,7 @@ func TestBillingUsesV2RoutesAndFilters(t *testing.T) {
 			call: func(c *Client) (interface{}, error) {
 				return c.GetPodBilling(&BillingOptions{BucketSize: "day", PodID: "pod-1"})
 			},
-			wantPath:  "/billing/pods",
+			wantPath:  "/v2/billing/pods",
 			wantQuery: "bucketSize=day&podId=pod-1",
 			body:      `{"records":[{"startTime":"2026-09-01T00:00:00Z","endTime":"2026-09-02T00:00:00Z","podId":"pod-1","totalAmount":1.5,"gpuAmount":1,"cpuAmount":0.25,"diskAmount":0.25}],"metadata":{}}`,
 			wantJSON:  `[{"startTime":"2026-09-01T00:00:00Z","endTime":"2026-09-02T00:00:00Z","podId":"pod-1","totalAmount":1.5,"gpuAmount":1,"cpuAmount":0.25,"diskAmount":0.25}]`,
@@ -35,7 +35,7 @@ func TestBillingUsesV2RoutesAndFilters(t *testing.T) {
 			call: func(c *Client) (interface{}, error) {
 				return c.GetEndpointBilling(&BillingOptions{StartTime: "2026-09-01T00:00:00Z", EndpointID: "ep-1"})
 			},
-			wantPath:  "/billing/serverless",
+			wantPath:  "/v2/billing/serverless",
 			wantQuery: "serverlessId=ep-1&startTime=2026-09-01T00%3A00%3A00Z",
 			body:      `{"records":[{"startTime":"a","endTime":"b","serverlessId":"ep-1","totalAmount":2,"gpuAmount":2,"cpuAmount":0,"diskAmount":0,"feeAmount":0}],"metadata":{}}`,
 			// feeAmount is deprecated in v2 and always 0, so it is not printed
@@ -46,7 +46,7 @@ func TestBillingUsesV2RoutesAndFilters(t *testing.T) {
 			call: func(c *Client) (interface{}, error) {
 				return c.GetNetworkVolumeBilling(nil)
 			},
-			wantPath: "/billing/network-volumes",
+			wantPath: "/v2/billing/network-volumes",
 			body:     `{"records":[{"startTime":"a","endTime":"b","networkVolumeId":"v","totalAmount":1,"standardAmount":1,"highPerformanceAmount":0}],"metadata":{}}`,
 			wantJSON: `[{"startTime":"a","endTime":"b","networkVolumeId":"v","totalAmount":1,"standardAmount":1,"highPerformanceAmount":0}]`,
 		},

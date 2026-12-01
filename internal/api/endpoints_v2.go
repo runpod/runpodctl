@@ -78,5 +78,8 @@ func (c *Client) workerClient(opts *EndpointListOptions) (*V2Client, error) {
 	if opts == nil || !opts.IncludeWorkers {
 		return nil, nil
 	}
+	if c.sdkErr != nil {
+		return nil, c.sdkErr
+	}
 	return &V2Client{sdk: c.sdk}, nil
 }

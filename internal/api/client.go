@@ -40,8 +40,10 @@ type Client struct {
 	httpClient *http.Client
 	userAgent  string
 
-	// sdk sends the rest v2 calls; see newSDK.
-	sdk *runpod.Client
+	// sdk sends the rest v2 calls; see newSDK. sdkErr is why it could not be
+	// built, returned by every rest v2 call.
+	sdk    *runpod.Client
+	sdkErr error
 }
 
 // NewClient creates a new REST API client
@@ -62,16 +64,17 @@ func NewClientWithAPIKey(apiKey string) (*Client, error) {
 	}
 
 	baseURL, userAgent := restBaseURL(), buildUserAgent()
-	sdk, err := newSDK(baseURL, apiKey, userAgent, timeout)
-	if err != nil {
-		return nil, err
-	}
+	// BACKWARD_COMPATIBILITY: a rest api url the SDK rejects fails only the rest
+	// calls, so the graphql commands keep working with a stale url as in v3.
+	// Next major: return the error here.
+	sdk, sdkErr := newSDK(baseURL, apiKey, userAgent, timeout)
 	return &Client{
 		baseURL:    baseURL,
 		apiKey:     apiKey,
 		httpClient: &http.Client{Timeout: timeout, CheckRedirect: noRedirects},
 		userAgent:  userAgent,
 		sdk:        sdk,
+		sdkErr:     sdkErr,
 	}, nil
 }
 

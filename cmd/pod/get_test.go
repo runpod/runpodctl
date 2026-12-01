@@ -17,12 +17,12 @@ func TestRunGetPrintsIncludedNetworkVolume(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/pods/pod-123":
+		case "/v2/pods/pod-123":
 			_, _ = w.Write([]byte(`{"id":"pod-123","name":"my-pod","status":"EXITED",
 				"mounts":{"network":[{"volumeId":"vol-123","path":"/workspace"}]}}`))
-		case "/network-volumes/vol-123":
+		case "/v2/network-volumes/vol-123":
 			_, _ = w.Write([]byte(`{"id":"vol-123","name":"my-volume","dataCenter":"US-TX-1","size":10}`))
-		case "/account/ssh-keys":
+		case "/v2/account/ssh-keys":
 			_, _ = w.Write([]byte(`{"keys":[]}`))
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)

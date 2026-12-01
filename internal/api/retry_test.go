@@ -20,11 +20,26 @@ func testResponse(status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
 }
 
-func TestMalformedRESTURLFailsClientConstruction(t *testing.T) {
+func TestRejectedRESTURLFailsOnlyRESTCalls(t *testing.T) {
+	graphql := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"data":{"myself":{"id":"user-1"}}}`)
+	}))
+	defer graphql.Close()
 	t.Setenv("RUNPOD_API_KEY", "test-key")
-	t.Setenv("RUNPOD_API_URL", "http://bad url")
-	if _, err := NewClient(); err == nil || !strings.Contains(err.Error(), "invalid rest api url") {
-		t.Fatalf("err = %v, want an invalid rest api url error", err)
+	t.Setenv("RUNPOD_GRAPHQL_URL", graphql.URL)
+
+	for _, url := range []string{"http://bad url", "https://rest.example.com/v1"} {
+		t.Setenv("RUNPOD_API_URL", url)
+		client, err := NewClient()
+		if err != nil {
+			t.Fatalf("%s: NewClient: %v", url, err)
+		}
+		if _, err := client.GetUser(); err != nil {
+			t.Errorf("%s: graphql call: %v", url, err)
+		}
+		if _, err := client.ListPods(nil); err == nil || !strings.Contains(err.Error(), "base URL") {
+			t.Errorf("%s: rest call err = %v, want the SDK's base URL error", url, err)
+		}
 	}
 }
 
@@ -62,10 +77,10 @@ func TestPermanentServerErrorsAreNotRetried(t *testing.T) {
 }
 
 func TestWorkerListRetriesTransientGet(t *testing.T) {
-	withFastRetry(t)
 	var attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if attempts.Add(1) == 1 {
+			w.Header().Set("Retry-After", "0")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
