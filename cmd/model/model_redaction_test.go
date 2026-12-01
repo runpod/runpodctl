@@ -296,6 +296,15 @@ func TestModelUploadErrorSnippet(t *testing.T) {
 		{"JSON value naming a signing field is withheld",
 			`{"error":"StringToSign 'AWS4-HMAC-SHA256 20250101 abc'"}`,
 			unrecognizedXMLErrorText, []string{"StringToSign", "AWS4-HMAC-SHA256"}},
+		// a signing-field name inside an allowlisted element is withheld too:
+		// the routed branch keeps <Code>/<Message> text, so the bare-word rule
+		// has to run against it or the value beside the name rides along.
+		{"signing field named inside the Message element is withheld whole",
+			`<Error><Code>SignatureDoesNotMatch</Code><Message>SignatureProvided deadbeefcafe</Message></Error>`,
+			unrecognizedXMLErrorText, []string{"deadbeefcafe", "SignatureProvided"}},
+		{"signing field named inside the Code element is withheld whole",
+			`<Error><Code>AWSAccessKeyId AKIAdeadbeef</Code><Message>nope</Message></Error>`,
+			unrecognizedXMLErrorText, []string{"AKIAdeadbeef", "AWSAccessKeyId"}},
 		{"malformed xml without code or message", `<Error><StringToSign>deadbeef</Str`,
 			unrecognizedXMLErrorText, []string{"deadbeef"}},
 		{"leading whitespace before the error document", "  \n<Error><Code>AccessDenied</Code></Error>",

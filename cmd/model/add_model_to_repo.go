@@ -2345,6 +2345,14 @@ func summarizeStorageError(body string) string {
 	// a signature whose value stands beside the name.
 	if containsStorageErrorMarkup(body) || storageXMLMarkerPattern.MatchString(body) || storageSigningElementPattern.MatchString(body) || signingFieldTextPattern.MatchString(body) || titleOrHeadingNamesSigningField(body) {
 		if code, message := parseStorageErrorXML(body); code != "" || message != "" {
+			// The routed branch keeps only the allowlisted <Code>/<Message>
+			// text, but a signing-field name can sit inside one of them
+			// ("<Message>SignatureProvided deadbeef</Message>"): the same
+			// bare-word rule that withholds plain and JSON bodies applies
+			// here, so neither field goes out when it names a signing field.
+			if namesSigningField(code) || namesSigningField(message) {
+				return unrecognizedXMLErrorText
+			}
 			return redactedCodeMessage(code, message)
 		}
 		return unrecognizedXMLErrorText
