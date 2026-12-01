@@ -1108,7 +1108,8 @@ func openTraversedInRoot(root *os.Root, comps []string, path string) (*os.File, 
 	var opened []*os.Root
 	defer func() {
 		for _, r := range opened {
-			r.Close() //nolint:errcheck,gosec // read-only directory handles; the opened file stays valid and a failed close leaves nothing to recover
+			// #nosec G104 -- read-only directory handles; the opened file stays valid and a failed close leaves nothing to recover
+			r.Close() //nolint:errcheck // see the #nosec reason above
 		}
 	}()
 	for _, comp := range comps[:len(comps)-1] {
