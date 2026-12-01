@@ -40,8 +40,7 @@ var (
 	relayOnce   sync.Once
 	relayPorts  []string
 	relayErr    error
-	relayChild  *exec.Cmd
-	relayStdin  io.Closer
+	relay       *relayProcess
 	roomCounter atomic.Int64
 	// testStderr is the real stderr, which quietStderr swaps out per test.
 	testStderr = os.Stderr
@@ -67,7 +66,9 @@ func TestMain(m *testing.M) {
 
 // serveTestRelay is the relay child: croc's relay on every port, until stdin
 // closes, which it does however the parent exits. tcp.Run only returns if it
-// cannot serve, which ends the child.
+// cannot serve, which ends the child. It resolves "localhost" to 127.0.0.1 and
+// rewrites that to 0.0.0.0, so the relay listens on every interface, behind
+// its password, for as long as the test binary runs.
 func serveTestRelay(ports []string) {
 	for i, port := range ports {
 		var banner []string
@@ -101,8 +102,39 @@ func startTestRelay(t *testing.T) []string {
 	return relayPorts
 }
 
+// runTestRelay starts the relay child, with fresh ports when it cannot bind
+// the last ones: FindOpenPorts only checks that nothing answers, so another
+// process can take a port before the child listens on it.
 func runTestRelay() ([]string, error) {
-	first := 40000 + rand.Intn(20000) //nolint:gosec // test port selection
+	var errs []error
+	for range 5 {
+		ports, err := startRelayProcess()
+		if err == nil {
+			return ports, nil
+		}
+		errs = append(errs, err)
+	}
+	return nil, errors.Join(errs...)
+}
+
+// relayProcess is the running relay child.
+type relayProcess struct {
+	stdin io.Closer
+	done  chan struct{}
+	err   error // how the child exited, once done is closed
+}
+
+// stop ends the child and reports how it exited.
+func (p *relayProcess) stop() error {
+	closeErr := p.stdin.Close()
+	<-p.done
+	return errors.Join(closeErr, p.err)
+}
+
+func startRelayProcess() ([]string, error) {
+	// below the ephemeral ranges (linux from 32768, macos and windows from
+	// 49152), where outgoing connections of parallel test binaries land
+	first := 20000 + rand.Intn(10000) //nolint:gosec // test port selection
 	open := utils.FindOpenPorts("localhost", first, 4)
 	if len(open) < 4 {
 		return nil, fmt.Errorf("only found %d open ports", len(open))
@@ -111,9 +143,8 @@ func runTestRelay() ([]string, error) {
 	for _, p := range open {
 		ports = append(ports, strconv.Itoa(p))
 	}
-	// "localhost" rather than 127.0.0.1: tcp.Run rewrites the latter to
-	// 0.0.0.0, which would expose the relay off the machine. LOGGER pins the
-	// child's level, so the relays' own SetLevel calls cannot race either.
+	// LOGGER pins the child's level, so the relays' own SetLevel calls cannot
+	// race either.
 	child := exec.CommandContext(context.Background(), os.Args[0]) //nolint:gosec // re-runs this test binary
 	child.Env = append(os.Environ(), relayChildEnv+"="+strings.Join(ports, ","), "LOGGER=error")
 	child.Stdout, child.Stderr = testStderr, testStderr
@@ -121,26 +152,47 @@ func runTestRelay() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := child.Start(); err != nil {
+	if err = child.Start(); err != nil {
 		return nil, fmt.Errorf("starting the relay process: %w", err)
 	}
-	relayChild, relayStdin = child, stdin
+	p := &relayProcess{stdin: stdin, done: make(chan struct{})}
+	go func() {
+		p.err = child.Wait()
+		close(p.done)
+	}()
+	for _, port := range ports {
+		if err = p.waitFor(port); err != nil {
+			return nil, errors.Join(err, p.stop())
+		}
+	}
+	relay = p
+	return ports, nil
+}
+
+// waitFor waits until the relay answers on port, or the child exits, which it
+// does when it cannot bind a port (its stderr names which).
+func (p *relayProcess) waitFor(port string) error {
 	for range 100 {
-		if err := tcp.PingServer("localhost:" + ports[0]); err == nil {
-			return ports, nil
+		select {
+		case <-p.done:
+			return fmt.Errorf("relay process on port %s exited", port)
+		default:
+		}
+		if tcp.PingServer("localhost:"+port) == nil {
+			return nil
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	return nil, fmt.Errorf("relay on port %s never came up", ports[0])
+	return fmt.Errorf("relay on port %s never came up", port)
 }
 
 // stopTestRelay ends the relay child, if one was started, and reports how it
 // exited.
 func stopTestRelay() error {
-	if relayChild == nil {
+	if relay == nil {
 		return nil
 	}
-	return errors.Join(relayStdin.Close(), relayChild.Wait())
+	return relay.stop()
 }
 
 func testOptions(t *testing.T, isSender bool, secret, dest string) Options {
