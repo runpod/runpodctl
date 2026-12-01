@@ -380,6 +380,102 @@ func TestUpload_AncestorSwappedBackToSensitiveRefused(t *testing.T) {
 	}
 }
 
+// TestUpload_AncestorSwappedInCheckToOpenWindowRefused closes the last gap of
+// the sequence above: the scan pins .git/config's identity (state 1), its
+// sensitivity check and the upload-time recheck both see the benign layout,
+// and the ancestor is swapped back to the .git link only after the recheck,
+// immediately before the open. A link-following open would land on the pinned
+// .git/config and pass the identity check; the component-wise open must not.
+func TestUpload_AncestorSwappedInCheckToOpenWindowRefused(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".git", "config"), "[core]")
+	writeTestFile(t, filepath.Join(root, "safe", "config"), "benign")
+	symlinkOrSkip(t, filepath.Join("safe", "config"), filepath.Join(root, "alias"))
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	safe := filepath.Join(resolvedRoot, "safe")
+	makeSensitive := func(t *testing.T) {
+		t.Helper()
+		if renameErr := os.Rename(safe, safe+".aside"); renameErr != nil {
+			t.Fatal(renameErr)
+		}
+		symlinkOrSkip(t, ".git", safe)
+	}
+	makeBenign := func(t *testing.T) {
+		t.Helper()
+		if removeErr := os.Remove(safe); removeErr != nil {
+			t.Fatal(removeErr)
+		}
+		if renameErr := os.Rename(safe+".aside", safe); renameErr != nil {
+			t.Fatal(renameErr)
+		}
+	}
+
+	origScan, origTraversal, origOpen := afterScanEntryHook, beforeTraversalCheckHook, beforeScannedOpenHook
+	t.Cleanup(func() {
+		afterScanEntryHook, beforeTraversalCheckHook, beforeScannedOpenHook = origScan, origTraversal, origOpen
+	})
+	phase := 0
+	afterScanEntryHook = func(path string) {
+		if phase != 0 || path != filepath.Join(resolvedRoot, "alias") {
+			return
+		}
+		phase = 1
+		makeSensitive(t) // the rooted stat records .git/config
+	}
+	beforeTraversalCheckHook = func(path string) {
+		if phase != 1 || path != filepath.Join(resolvedRoot, "alias") {
+			return
+		}
+		phase = 2
+		makeBenign(t) // the scan's sensitivity check sees the benign layout
+	}
+
+	files, _, err := collectModelFilesWithOptions(root, false)
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	var file *modelFile
+	for i := range files {
+		if files[i].RelativePath == "alias" {
+			file = &files[i]
+		}
+	}
+	if phase != 2 || file == nil {
+		t.Fatalf("premise: the alias must pass the benign phase (phase=%d files=%v)", phase, collectedNames(files))
+	}
+	gitConfig, err := os.Stat(filepath.Join(resolvedRoot, ".git", "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scanned, ok := file.info.(*scannedModelInfo); !ok || !os.SameFile(scanned.FileInfo, gitConfig) {
+		t.Fatal("premise: the scan must have pinned .git/config's identity")
+	}
+
+	server, hits := newUnreachableUploadServer(t)
+	swapped := false
+	beforeScannedOpenHook = func(string) { // the upload-time recheck saw the benign layout; swap now
+		swapped = true
+		makeSensitive(t)
+	}
+
+	err = completeModelUploadFile(t.Context(), uploadFor(server.URL), file.uploadPath(), file.info, nil)
+	if !swapped {
+		t.Fatal("premise: the check-to-open hook did not run")
+	}
+	if err == nil {
+		t.Fatal("expected the open to refuse an ancestor swapped after the recheck")
+	}
+	if !strings.Contains(err.Error(), "changed since it was checked") {
+		t.Fatalf("expected a path-changed refusal, got %v", err)
+	}
+	if hits() != 0 {
+		t.Fatalf("nothing may be sent, server saw %d request(s)", hits())
+	}
+}
+
 func containsName(files []modelFile, name string) bool {
 	for i := range files {
 		if files[i].RelativePath == name {

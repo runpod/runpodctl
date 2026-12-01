@@ -1076,6 +1076,85 @@ func relWithin(root, path string) (string, bool) {
 // window; it is nil in production.
 var betweenLstatAndOpenHook func(path string)
 
+// beforeScannedOpenHook, when set, runs in openScannedModelFile after the
+// upload-time traversal recheck and immediately before the open. Tests use it
+// to swap an ancestor in exactly the check-to-open window; it is nil in
+// production.
+var beforeScannedOpenHook func(path string)
+
+// openTraversedInRoot opens the file named by comps (the components
+// resolveInRoot reports as actually traversed, already checked for sensitive
+// entries) beneath root, one component at a time, and binds every step to the
+// directory entry that was checked: each component is lstat'ed first and must
+// be a real directory (the last: a regular file), not a link, and the handle
+// then opened by that name must be the very same file (os.SameFile against the
+// lstat). An entry swapped for a link (to .git, say) or for another directory
+// or file between the lstat and the open is followed to a different file and
+// refused, and the handles held from the root down make renames above the
+// current step irrelevant. So the descriptor returned was reached only through
+// directory entries that, each at the moment it was crossed, carried the
+// checked (non-sensitive) name; no /proc fd-path lookup is needed, so it is
+// portable. What a name-based exclusion cannot see is out of its reach here
+// too: a hard link to a sensitive file, or a sensitive directory renamed to a
+// benign name, is that content under a benign name. path is only for messages.
+func openTraversedInRoot(root *os.Root, comps []string, path string) (*os.File, error) {
+	if len(comps) == 0 {
+		return nil, fmt.Errorf("refusing to upload %q: it resolves to the model directory itself", path)
+	}
+	changed := func() error {
+		return fmt.Errorf("refusing to upload %q: its path changed since it was checked", path)
+	}
+	cur := root
+	var opened []*os.Root
+	defer func() {
+		for _, r := range opened {
+			r.Close() //nolint:errcheck,gosec // read-only directory handles; the opened file stays valid and a failed close leaves nothing to recover
+		}
+	}()
+	for _, comp := range comps[:len(comps)-1] {
+		pre, err := cur.Lstat(comp)
+		if err != nil {
+			return nil, err
+		}
+		if !pre.IsDir() {
+			return nil, changed()
+		}
+		next, err := cur.OpenRoot(comp)
+		if err != nil {
+			return nil, err
+		}
+		opened = append(opened, next)
+		got, err := next.Stat(".")
+		if err != nil {
+			return nil, err
+		}
+		if !os.SameFile(pre, got) {
+			return nil, changed()
+		}
+		cur = next
+	}
+	last := comps[len(comps)-1]
+	pre, err := cur.Lstat(last)
+	if err != nil {
+		return nil, err
+	}
+	if !pre.Mode().IsRegular() {
+		return nil, fmt.Errorf("refusing to upload %q: it is no longer a regular file (changed since the model directory was scanned)", path)
+	}
+	file, err := cur.OpenFile(last, os.O_RDONLY|openNonblockFlag, 0)
+	if err != nil {
+		return nil, err
+	}
+	got, err := file.Stat()
+	if err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	if !os.SameFile(pre, got) {
+		return nil, errors.Join(changed(), file.Close())
+	}
+	return file, nil
+}
+
 // openScannedModelFile opens path for upload and verifies it is still the
 // regular file seen at scan time. A path that was swapped for a symlink (or
 // another file) after the scan is refused instead of followed. The lstat is
@@ -1088,9 +1167,10 @@ var betweenLstatAndOpenHook func(path string)
 // case only the regular-file checks apply. When scanned carries the scan-time
 // root (see scannedModelInfo) the file is opened beneath that root instead of
 // by path, and when it additionally records that the scan excluded sensitive
-// entries, the confined traversal check is re-run immediately before the open
-// (shrinking, not closing, the check-to-open swap window; fully closing it
-// would need post-open fd-path verification, which is linux-only).
+// entries, the confined traversal check is re-run immediately before the open,
+// and the open walks exactly the components that check approved without
+// following any link (openTraversedInRoot), which closes the check-to-open
+// swap window portably, with no /proc fd-path lookup.
 func openScannedModelFile(path string, scanned os.FileInfo) (*os.File, os.FileInfo, error) {
 	var (
 		root             *os.Root
@@ -1147,9 +1227,9 @@ func openScannedModelFile(path string, scanned os.FileInfo) (*os.File, os.FileIn
 		// re-run the confined traversal check, this late and no earlier: the
 		// scan-time check passed in a benign window and an ancestor swapped
 		// back to something sensitive (a link to .git) since must not reach
-		// the open. A swap in the check-to-open window itself cannot be caught
-		// portably (that needs post-open fd-path verification, linux-only;
-		// tracked as a follow-up).
+		// the open. The open then walks exactly the checked components and
+		// follows no link (see openTraversedInRoot), so a swap in the
+		// check-to-open window cannot redirect it either.
 		traversed, resolveErr := resolveInRoot(root, openName)
 		if resolveErr != nil {
 			return nil, nil, fmt.Errorf("refusing to upload %q: %w", path, resolveErr)
@@ -1157,6 +1237,12 @@ func openScannedModelFile(path string, scanned os.FileInfo) (*os.File, os.FileIn
 		if traversedHasSensitiveEntry(traversed, false) {
 			return nil, nil, fmt.Errorf("refusing to upload %q: its path traverses a sensitive entry", path)
 		}
+		open = func(string) (*os.File, error) {
+			return openTraversedInRoot(root, traversed, path)
+		}
+	}
+	if beforeScannedOpenHook != nil {
+		beforeScannedOpenHook(path)
 	}
 	file, err := open(openName)
 	if err != nil {
