@@ -1251,11 +1251,13 @@ func (c *Client) processMessagePake(m message.Message) (err error) {
 		if _, rerr := rand.Read(salt); rerr != nil {
 			return rerr
 		}
-		err = message.Send(c.conn[0], c.Key, message.Message{
+		if sendErr := message.Send(c.conn[0], c.Key, message.Message{
 			Type:   message.TypePAKE,
 			Bytes:  c.Pake.Bytes(),
 			Bytes2: salt,
-		})
+		}); sendErr != nil {
+			return sendErr
+		}
 	} else {
 		err = c.Pake.Update(m.Bytes)
 		if err != nil {
@@ -1272,35 +1274,35 @@ func (c *Client) processMessagePake(m message.Message) (err error) {
 		return err
 	}
 
+	host := c.Options.RelayAddress
+	if host != "localhost" {
+		if host, _, err = net.SplitHostPort(c.Options.RelayAddress); err != nil {
+			return err
+		}
+	}
+	room := utils.SHA256(c.Options.SharedSecret[:5])[:6]
+	// one connection per data relay, in parallel; each goroutine owns its own
+	// slot in errs and conn, so they share nothing
+	errs := make([]error, len(c.Options.RelayPorts))
 	var wg sync.WaitGroup
-	wg.Add(len(c.Options.RelayPorts))
-	for i := 0; i < len(c.Options.RelayPorts); i++ {
-		go func(j int) {
-			defer wg.Done()
-			var host string
-			if c.Options.RelayAddress == "localhost" {
-				host = c.Options.RelayAddress
-			} else {
-				host, _, err = net.SplitHostPort(c.Options.RelayAddress)
-				if err != nil {
-					return
-				}
+	for j, port := range c.Options.RelayPorts {
+		wg.Go(func() {
+			server := net.JoinHostPort(host, port)
+			conn, _, _, connErr := tcp.ConnectToTCPServer(server, c.Options.RelayPassword, fmt.Sprintf("%s-%d", room, j))
+			if connErr != nil {
+				errs[j] = fmt.Errorf("data relay %s: %w", server, connErr)
+				return
 			}
-			server := net.JoinHostPort(host, c.Options.RelayPorts[j])
-			c.conn[j+1], _, _, err = tcp.ConnectToTCPServer(
-				server,
-				c.Options.RelayPassword,
-				fmt.Sprintf("%s-%d", utils.SHA256(c.Options.SharedSecret[:5])[:6], j),
-			)
-			if err != nil {
-				panic(err)
-			}
+			c.conn[j+1] = conn
 			if !c.Options.IsSender {
 				go c.receiveData(j)
 			}
-		}(i)
+		})
 	}
 	wg.Wait()
+	if relayErr := errors.Join(errs...); relayErr != nil {
+		return relayErr
+	}
 
 	if !c.Options.IsSender {
 		err = message.Send(c.conn[0], c.Key, message.Message{
@@ -1900,9 +1902,13 @@ func chunkFits(offset int64, n int, size int64) bool {
 }
 
 func (c *Client) sendData(i int) {
+	// one sendData runs per relay port; the last to finish closes the file
 	defer func() {
+		c.mutex.Lock()
 		c.numfinished++
-		if c.numfinished == len(c.Options.RelayPorts) {
+		last := c.numfinished == len(c.Options.RelayPorts)
+		c.mutex.Unlock()
+		if last {
 			if err := c.fread.Close(); err != nil {
 				log.Errorf("error closing file: %v", err)
 			}
@@ -1957,7 +1963,9 @@ func (c *Client) sendData(i int) {
 					panic(err)
 				}
 				c.bar.Add(n) //nolint
+				c.mutex.Lock()
 				c.TotalSent += int64(n)
+				c.mutex.Unlock()
 			}
 		}
 
