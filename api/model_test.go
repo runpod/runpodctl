@@ -734,7 +734,11 @@ func TestCompleteModelRepoUploadBatchJoinedFailuresStayBounded(t *testing.T) {
 // retain the raw value (the strconv.NumError used to).
 func TestModelRepoUploadMalformedPartSizeBytesIsBoundedAndRedacted(t *testing.T) {
 	const marker = "X-Amz-Signature=deadbeef0123456789"
-	payload := []byte(`{"partSizeBytes":"` + strings.Repeat("y", 9000) + marker + `"}`)
+	// the signature value starts before the excerpt cut and runs past it, so the
+	// test only passes if the value is redacted before truncation: truncation
+	// alone would leave a recognizable prefix ("deadbeef") inside the excerpt.
+	pad := strings.Repeat("y", errorBodyExcerptBytes-len("X-Amz-Signature=")-8)
+	payload := []byte(`{"partSizeBytes":"` + pad + marker + strings.Repeat("y", 9000) + `"}`)
 
 	var upload ModelRepoUpload
 	err := upload.UnmarshalJSON(payload)
@@ -748,6 +752,29 @@ func TestModelRepoUploadMalformedPartSizeBytesIsBoundedAndRedacted(t *testing.T)
 		t.Fatalf("error is %d bytes; expected the excerpt bound, got %.200q...", len(err.Error()), err.Error())
 	}
 	if strings.Contains(err.Error(), "deadbeef") || strings.Contains(err.Error(), strings.Repeat("y", 9000)) {
+		t.Fatalf("error retains the raw server value: %.200q...", err.Error())
+	}
+}
+
+// the numeric branch is server-supplied too: a huge integer literal makes the
+// raw json error quote all of it, so the message must be a bounded redacted
+// excerpt and must not retain the raw number.
+func TestModelRepoUploadMalformedNumericPartSizeBytesIsBounded(t *testing.T) {
+	digits := strings.Repeat("9", 10000)
+	payload := []byte(`{"partSizeBytes":` + digits + `}`)
+
+	var upload ModelRepoUpload
+	err := upload.UnmarshalJSON(payload)
+	if err == nil {
+		t.Fatal("expected an invalid partSizeBytes error")
+	}
+	if !strings.Contains(err.Error(), "invalid partSizeBytes value") {
+		t.Fatalf("expected the invalid-value error, got %.200q", err.Error())
+	}
+	if len(err.Error()) > errorBodyExcerptBytes+256 {
+		t.Fatalf("error is %d bytes; expected the excerpt bound, got %.200q...", len(err.Error()), err.Error())
+	}
+	if strings.Contains(err.Error(), digits) {
 		t.Fatalf("error retains the raw server value: %.200q...", err.Error())
 	}
 }

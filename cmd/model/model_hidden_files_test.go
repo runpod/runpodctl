@@ -81,6 +81,33 @@ func TestCollectModelFiles_IncludeHiddenKeepsEverything(t *testing.T) {
 	}
 }
 
+// TestCollectModelFiles_PinsCheckSensitivityToIncludeHidden pins the scan-time
+// flag the upload recheck is gated on. With sensitive entries excluded it must be
+// true, so the upload re-runs the confined traversal check; with --include-hidden
+// it must be false, so a hidden file the user asked for is not then refused at
+// upload time. Hard-coding either value fails one of the two cases.
+func TestCollectModelFiles_PinsCheckSensitivityToIncludeHidden(t *testing.T) {
+	root := writeHiddenFixture(t)
+	for _, include := range []bool{false, true} {
+		files, _, err := collectModelFilesWithOptions(root, include)
+		if err != nil {
+			t.Fatalf("collect(include=%v): %v", include, err)
+		}
+		if len(files) == 0 {
+			t.Fatalf("collect(include=%v): no files collected", include)
+		}
+		for i := range files {
+			info, ok := files[i].info.(*scannedModelInfo)
+			if !ok {
+				t.Fatalf("include=%v %q: scan info is %T", include, files[i].RelativePath, files[i].info)
+			}
+			if got, want := info.checkSensitivity, !include; got != want {
+				t.Errorf("include=%v %q: checkSensitivity=%v, want %v", include, files[i].RelativePath, got, want)
+			}
+		}
+	}
+}
+
 // TestCollectModelFiles_SkippedSymlinkIsNeverResolved pins that a skipped entry
 // is decided by name before symlink resolution: a .env link pointing outside the
 // model directory is skipped, not rejected as an escape.

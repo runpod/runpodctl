@@ -576,6 +576,12 @@ func isAPIError(err error) bool {
 // not-found are permanent for a given id, while 429/5xx and transport failures
 // are the transient conditions a reconnect exists for.
 func IsPermanentStreamError(err error) bool {
+	// A refused insecure api url is configuration, not a transient fault: the
+	// same request meets the same refusal on every reconnect, so a --follow must
+	// end rather than spin. It is a plain sentinel, not an *APIError.
+	if errors.Is(err, configenv.ErrInsecureAPIURL) {
+		return true
+	}
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		return false

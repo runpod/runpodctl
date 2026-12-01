@@ -143,7 +143,7 @@ func (c *Client) requestURLContext(ctx context.Context, method, u string, body a
 			return nil, &APIError{
 				Status:  resp.status,
 				Code:    codeForStatus(resp.status),
-				Message: fmt.Sprintf("api redirected (status %d) to %q; redirects are not followed", resp.status, redact.URL(redact.Text(resp.header.Get("Location")))),
+				Message: fmt.Sprintf("api redirected (status %d) to %q; redirects are not followed", resp.status, ErrorMessageExcerpt(redact.URL(redact.Text(resp.header.Get("Location"))))),
 			}
 		}
 		if err != nil {

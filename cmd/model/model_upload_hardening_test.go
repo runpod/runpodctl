@@ -88,6 +88,27 @@ func TestValidateModelUploadURL_RefusalNamesTheOptIn(t *testing.T) {
 	}
 }
 
+// TestValidateModelUploadURL_BoundsServerQuotedSchemeAndHost pins that a
+// server-supplied upload url with a huge scheme or host cannot blow up the
+// refusal error: both values are bounded (and redacted) before they are quoted.
+func TestValidateModelUploadURL_BoundsServerQuotedSchemeAndHost(t *testing.T) {
+	setUploadHTTPPolicy(t, false, "https://api.runpod.io/graphql")
+	for name, raw := range map[string]string{
+		"huge scheme": strings.Repeat("s", 200000) + "://h.example/key",
+		"huge host":   "http://" + strings.Repeat("h", 200000) + "/key",
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := validateModelUploadURL("part 1", raw)
+			if err == nil {
+				t.Fatal("expected refused")
+			}
+			if len(err.Error()) > 512 {
+				t.Fatalf("error is %d bytes, not bounded: %.200q...", len(err.Error()), err.Error())
+			}
+		})
+	}
+}
+
 // TestCompleteModelUpload_RefusesHTTPUploadURLWithoutOptIn pins that a plain-http
 // part or completion url is refused before any request, including a loopback one
 // handed out by the api response while the api url is https.

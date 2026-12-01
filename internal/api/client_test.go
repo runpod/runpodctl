@@ -527,6 +527,10 @@ func TestRefusedRedirectErrorRedactsLocation(t *testing.T) {
 			secrets:  []string{"rpa_secret123"},
 			want:     "/next",
 		},
+		"very long path is bounded": {
+			location: "https://h.example/" + strings.Repeat("p", 10000),
+			want:     "https://h.example/",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -551,6 +555,9 @@ func TestRefusedRedirectErrorRedactsLocation(t *testing.T) {
 			}
 			if tc.want != "" && !strings.Contains(msg, tc.want) {
 				t.Errorf("error = %q, want the redacted location %q", msg, tc.want)
+			}
+			if len(msg) > ErrorBodyExcerptBytes+256 {
+				t.Errorf("error is %d bytes, not bounded: %.200q...", len(msg), msg)
 			}
 		})
 	}

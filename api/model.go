@@ -161,7 +161,10 @@ func (m *ModelRepoUpload) UnmarshalJSON(data []byte) error {
 
 	var value int64
 	if err := json.Unmarshal(aux.PartSizeBytes, &value); err != nil {
-		return err
+		// the value is server-supplied: a 10,000-digit number makes the raw
+		// json error quote all of it, so show only a bounded redacted excerpt
+		// and never wrap the parse error into the chain.
+		return fmt.Errorf("invalid partSizeBytes value %q", errorMessageExcerpt(string(aux.PartSizeBytes)))
 	}
 	m.PartSizeBytes = value
 

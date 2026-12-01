@@ -2374,7 +2374,7 @@ func validateModelUploadURL(what, raw string) error {
 		}
 	}
 	return fmt.Errorf("refusing %s upload url with scheme %q on host %q: upload urls must be https; pass --insecure or set %s=1 to allow plain http (for example a local MinIO)",
-		what, u.Scheme, u.Hostname(), configenv.AllowInsecureAPIEnv)
+		what, boundedRedacted(u.Scheme), boundedRedacted(u.Hostname()), configenv.AllowInsecureAPIEnv)
 }
 
 // modelUploadHTTPAllowed reports whether plain-http upload urls are acceptable:

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/runpod/runpodctl/internal/configenv"
 	"github.com/spf13/viper"
 )
 
@@ -743,6 +744,8 @@ func TestIsFatalLogStreamError(t *testing.T) {
 		{"429 is transient", &APIError{Status: 429}, false},
 		{"500 is transient", &APIError{Status: 500}, false},
 		{"transport failure is transient", errors.New("connection reset"), false},
+		{"insecure api url refusal is fatal", fmt.Errorf("stream: %w", configenv.ErrInsecureAPIURL), true},
+		{"wrapped insecure api url refusal is fatal", fmt.Errorf("request failed: %w", fmt.Errorf("stream: %w", configenv.ErrInsecureAPIURL)), true},
 	}
 
 	for _, testCase := range cases {
