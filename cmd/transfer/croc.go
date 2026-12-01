@@ -210,10 +210,10 @@ func New(ops Options) (c *Client, err error) {
 	c.FilesHasFinished = make(map[int]struct{})
 	c.Options = ops
 
+	// the level is process-wide and init already set warn; setting it per
+	// client would race with every other client logging in the process
 	if c.Options.Debug {
 		log.SetLevel("debug")
-	} else {
-		log.SetLevel("warn")
 	}
 
 	if len(c.Options.SharedSecret) < 6 {

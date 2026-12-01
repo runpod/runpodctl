@@ -3,10 +3,15 @@ package transfer
 import (
 	"archive/zip"
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
+	"io"
+	stdlog "log"
 	"math"
 	"math/rand"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -35,12 +40,54 @@ var (
 	relayOnce   sync.Once
 	relayPorts  []string
 	relayErr    error
+	relayChild  *exec.Cmd
+	relayStdin  io.Closer
 	roomCounter atomic.Int64
+	// testStderr is the real stderr, which quietStderr swaps out per test.
+	testStderr = os.Stderr
 )
 
-// startTestRelay runs croc's relay in-process. tcp.Run never returns, so the
-// goroutines live for the test binary; there is no shutdown to call. It is
-// started once and shared, which is why rooms have to be kept apart below.
+// relayChildEnv carries the relay ports when the test binary is re-run as
+// the relay.
+const relayChildEnv = "RUNPODCTL_TEST_RELAY_PORTS"
+
+func TestMain(m *testing.M) {
+	if ports := os.Getenv(relayChildEnv); ports != "" {
+		serveTestRelay(strings.Split(ports, ","))
+	}
+	code := m.Run()
+	// a relay that exited badly fails the run: under -race that is how a race
+	// inside the relay process is reported
+	if err := stopTestRelay(); err != nil {
+		stdlog.Printf("test relay: %v", err)
+		code = max(code, 1)
+	}
+	os.Exit(code)
+}
+
+// serveTestRelay is the relay child: croc's relay on every port, until stdin
+// closes, which it does however the parent exits. tcp.Run only returns if it
+// cannot serve, which ends the child.
+func serveTestRelay(ports []string) {
+	for i, port := range ports {
+		var banner []string
+		if i == 0 {
+			banner = []string{strings.Join(ports[1:], ",")} // the main relay names the data ports
+		}
+		go func() {
+			stdlog.Fatal(tcp.Run("error", "localhost", port, "testpw", banner...)) // its error names the address
+		}()
+	}
+	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+		stdlog.Fatalf("reading stdin: %v", err)
+	}
+	os.Exit(0)
+}
+
+// startTestRelay runs croc's relay in a child process, as it runs in
+// production: each tcp.Run sets croc's process-wide log level, which would
+// race with the clients under test if it shared their process. It is started
+// once and shared, which is why rooms have to be kept apart below.
 //
 // A startup failure is kept rather than reported inside the Once: t.Fatal
 // there fails only the first test, and every later one would index an empty
@@ -65,11 +112,19 @@ func runTestRelay() ([]string, error) {
 		ports = append(ports, strconv.Itoa(p))
 	}
 	// "localhost" rather than 127.0.0.1: tcp.Run rewrites the latter to
-	// 0.0.0.0, which would expose the relay off the machine.
-	go tcp.Run("error", "localhost", ports[0], "testpw", strings.Join(ports[1:], ",")) //nolint:errcheck
-	for _, p := range ports[1:] {
-		go tcp.Run("error", "localhost", p, "testpw") //nolint:errcheck
+	// 0.0.0.0, which would expose the relay off the machine. LOGGER pins the
+	// child's level, so the relays' own SetLevel calls cannot race either.
+	child := exec.CommandContext(context.Background(), os.Args[0]) //nolint:gosec // re-runs this test binary
+	child.Env = append(os.Environ(), relayChildEnv+"="+strings.Join(ports, ","), "LOGGER=error")
+	child.Stdout, child.Stderr = testStderr, testStderr
+	stdin, err := child.StdinPipe()
+	if err != nil {
+		return nil, err
 	}
+	if err := child.Start(); err != nil {
+		return nil, fmt.Errorf("starting the relay process: %w", err)
+	}
+	relayChild, relayStdin = child, stdin
 	for range 100 {
 		if err := tcp.PingServer("localhost:" + ports[0]); err == nil {
 			return ports, nil
@@ -77,6 +132,15 @@ func runTestRelay() ([]string, error) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	return nil, fmt.Errorf("relay on port %s never came up", ports[0])
+}
+
+// stopTestRelay ends the relay child, if one was started, and reports how it
+// exited.
+func stopTestRelay() error {
+	if relayChild == nil {
+		return nil
+	}
+	return errors.Join(relayStdin.Close(), relayChild.Wait())
 }
 
 func testOptions(t *testing.T, isSender bool, secret, dest string) Options {
