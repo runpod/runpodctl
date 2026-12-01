@@ -284,9 +284,18 @@ func TestModelUploadErrorSnippet(t *testing.T) {
 		{"lowercase storage signing material as an assignment",
 			`canonicalrequest=deadbeef`,
 			unrecognizedXMLErrorText, []string{"deadbeef", "canonicalrequest"}},
-		{"plain text naming a signing field without markup stays verbatim",
+		// a bare signing-field name is withheld in a plain or JSON body too, so
+		// a value standing beside the name (the shape no tag/quote/'=' scan
+		// sees) cannot ride along with the diagnostic excerpt.
+		{"plain text naming a signing field as bare words is withheld",
 			`check SignatureProvided against your key`,
-			`check SignatureProvided against your key`, nil},
+			unrecognizedXMLErrorText, []string{"SignatureProvided"}},
+		{"plain text naming a signing field before its value is withheld",
+			`proxy said: StringToSign: AWS4-HMAC-SHA256 20250101 abc`,
+			unrecognizedXMLErrorText, []string{"StringToSign", "AWS4-HMAC-SHA256"}},
+		{"JSON value naming a signing field is withheld",
+			`{"error":"StringToSign 'AWS4-HMAC-SHA256 20250101 abc'"}`,
+			unrecognizedXMLErrorText, []string{"StringToSign", "AWS4-HMAC-SHA256"}},
 		{"malformed xml without code or message", `<Error><StringToSign>deadbeef</Str`,
 			unrecognizedXMLErrorText, []string{"deadbeef"}},
 		{"leading whitespace before the error document", "  \n<Error><Code>AccessDenied</Code></Error>",
@@ -362,9 +371,10 @@ func TestStorageXMLMarkerPatternCoversElementNames(t *testing.T) {
 // in canonical, lower and upper case, times every encoding a wrapper can quote
 // it in, times every wrapper context (bare, plain-text prefix, JSON, HTML page
 // body, HTML <title>, HTML <h1>), and asserts neither the word nor its value
-// ever echoes. The one deliberate exception is the bounded-excerpt policy:
-// bare prose in a plain or JSON body stays verbatim, so an error message that
-// only names a field ("check SignatureProvided against your key") survives.
+// ever echoes. Bare words are withheld in every wrapper: a plain or JSON body
+// that only names a field (for example "check SignatureProvided against your
+// key") gives up its diagnostic excerpt rather than risk the value beside the
+// name.
 func TestModelUploadErrorSnippetSigningProbe(t *testing.T) {
 	words := []string{
 		"StringToSign", "StringToSignBytes", "CanonicalRequest",
@@ -378,42 +388,35 @@ func TestModelUploadErrorSnippetSigningProbe(t *testing.T) {
 		{"lower", strings.ToLower},
 		{"upper", strings.ToUpper},
 	}
-	// prose marks the bare word-as-text encoding; the others are all withheld
-	// in every wrapper.
+	// every encoding, including bare words, is withheld in every wrapper.
 	encodings := []struct {
 		name  string
-		prose bool
 		build func(word, value string) string
 	}{
-		{"tag", false, func(w, v string) string { return "<" + w + ">" + v + "</" + w + ">" }},
-		{"entity tag", false, func(w, v string) string { return "&lt;" + w + "&gt;" + v + "&lt;/" + w + "&gt;" }},
-		{"uppercase entity tag", false, func(w, v string) string { return "&LT;" + w + "&GT;" + v + "&LT;/" + w + "&GT;" }},
-		{"double-escaped tag", false, func(w, v string) string { return "&amp;lt;" + w + "&amp;gt;" + v + "&amp;lt;/" + w + "&amp;gt;" }},
-		{"decimal character reference tag", false, func(w, v string) string { return "&#60;" + w + "&#62;" + v + "&#60;/" + w + "&#62;" }},
-		{"hex character reference tag", false, func(w, v string) string { return "&#x3c;" + w + "&#x3e;" + v + "&#x3c;/" + w + "&#x3e;" }},
-		{"percent-encoded tag", false, func(w, v string) string { return "%3C" + w + "%3E" + v + "%3C/" + w + "%3E" }},
-		{"json unicode-escaped tag", false, func(w, v string) string { return `\u003c` + w + `\u003e` + v + `\u003c/` + w + `\u003e` }},
-		{"json object key", false, func(w, v string) string { return `"` + w + `":"` + v + `"` }},
-		{"assignment", false, func(w, v string) string { return w + "=" + v }},
-		{"bare words", true, func(w, v string) string { return w + " " + v }},
+		{"tag", func(w, v string) string { return "<" + w + ">" + v + "</" + w + ">" }},
+		{"entity tag", func(w, v string) string { return "&lt;" + w + "&gt;" + v + "&lt;/" + w + "&gt;" }},
+		{"uppercase entity tag", func(w, v string) string { return "&LT;" + w + "&GT;" + v + "&LT;/" + w + "&GT;" }},
+		{"double-escaped tag", func(w, v string) string { return "&amp;lt;" + w + "&amp;gt;" + v + "&amp;lt;/" + w + "&amp;gt;" }},
+		{"decimal character reference tag", func(w, v string) string { return "&#60;" + w + "&#62;" + v + "&#60;/" + w + "&#62;" }},
+		{"hex character reference tag", func(w, v string) string { return "&#x3c;" + w + "&#x3e;" + v + "&#x3c;/" + w + "&#x3e;" }},
+		{"percent-encoded tag", func(w, v string) string { return "%3C" + w + "%3E" + v + "%3C/" + w + "%3E" }},
+		{"json unicode-escaped tag", func(w, v string) string { return `\u003c` + w + `\u003e` + v + `\u003c/` + w + `\u003e` }},
+		{"json object key", func(w, v string) string { return `"` + w + `":"` + v + `"` }},
+		{"assignment", func(w, v string) string { return w + "=" + v }},
+		{"bare words", func(w, v string) string { return w + " " + v }},
 	}
-	// echoesProse marks the wrappers in which the bare-words encoding reaches
-	// the bounded excerpt: plain-text and JSON bodies. Every markup wrapper
-	// (page body, title, h1) withholds it -- the page body is never echoed
-	// either way, and a title/h1 naming a signing field withholds the page.
 	wrappers := []struct {
-		name        string
-		echoesProse bool
-		wrap        func(encoded string) string
+		name string
+		wrap func(encoded string) string
 	}{
-		{"standalone", true, func(e string) string { return e }},
-		{"plain-text prefix", true, func(e string) string { return "proxy said " + e }},
-		{"json wrapper", true, func(e string) string { return `{"detail":"` + e + `"}` }},
-		{"html page body", false, func(e string) string { return "<html><body>" + e + "</body></html>" }},
-		{"html title", false, func(e string) string {
+		{"standalone", func(e string) string { return e }},
+		{"plain-text prefix", func(e string) string { return "proxy said " + e }},
+		{"json wrapper", func(e string) string { return `{"detail":"` + e + `"}` }},
+		{"html page body", func(e string) string { return "<html><body>" + e + "</body></html>" }},
+		{"html title", func(e string) string {
 			return "<html><head><title>failed: " + e + "</title></head><body><h1>Bad Gateway</h1></body></html>"
 		}},
-		{"html first heading", false, func(e string) string {
+		{"html first heading", func(e string) string {
 			return "<html><head><title>Proxy Error</title></head><body><h1>" + e + "</h1></body></html>"
 		}},
 	}
@@ -427,14 +430,6 @@ func TestModelUploadErrorSnippetSigningProbe(t *testing.T) {
 					t.Run(word+"/"+cf.name+"/"+enc.name+"/"+wrap.name, func(t *testing.T) {
 						body := wrap.wrap(enc.build(w, value))
 						got := modelUploadErrorSnippet(strings.NewReader(body))
-						if enc.prose && wrap.echoesProse {
-							// the bounded-excerpt policy: prose naming a field
-							// in a plain or JSON body stays verbatim.
-							if !strings.Contains(got, w) {
-								t.Fatalf("policy excerpt lost the prose %q: got %q", w, got)
-							}
-							return
-						}
 						if strings.Contains(got, w) {
 							t.Fatalf("signing word %q echoed: %q", w, got)
 						}

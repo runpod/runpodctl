@@ -187,6 +187,44 @@ func TestCollectModelFiles_SensitiveSymlinkTargetIncludedWithIncludeHidden(t *te
 	}
 }
 
+// TestUpload_IncludeHiddenUploadsSensitiveNamedEntries pins the upload path with
+// --include-hidden: the scan records that sensitive entries were not excluded
+// (checkSensitivity false), so an entry the user explicitly asked for -- a real
+// .env or .git/config, or a link resolving onto one -- must reach the upload
+// with no sensitivity refusal. Gating the upload-time traversal recheck on the
+// containment root alone (root != nil || checkSensitivity) instead of
+// checkSensitivity would refuse all three while the rest of the suite stays
+// green.
+func TestUpload_IncludeHiddenUploadsSensitiveNamedEntries(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "weights.bin"), "w")
+	writeTestFile(t, filepath.Join(root, ".env"), "SECRET")
+	writeTestFile(t, filepath.Join(root, ".git", "config"), "[core]")
+	symlinkOrSkip(t, filepath.Join(".git", "config"), filepath.Join(root, "alias"))
+
+	files, skipped, err := collectModelFilesWithOptions(root, true)
+	if err != nil || skipped != 0 {
+		t.Fatalf("collect: skipped=%d err=%v", skipped, err)
+	}
+	byName := make(map[string]*modelFile, len(files))
+	for i := range files {
+		byName[files[i].RelativePath] = &files[i]
+	}
+	for _, name := range []string{".env", ".git/config", "alias"} {
+		file := byName[name]
+		if file == nil {
+			t.Fatalf("--include-hidden must collect %q, got %v", name, collectedNames(files))
+		}
+		server, hits := newUnreachableUploadServer(t)
+		if err := completeModelUploadFile(t.Context(), uploadFor(server.URL), file.uploadPath(), file.info, nil); err != nil {
+			t.Errorf("--include-hidden must upload %q, got %v", name, err)
+		}
+		if hits() == 0 {
+			t.Errorf("%q was accepted but nothing was sent", name)
+		}
+	}
+}
+
 // TestCollectModelFiles_SkipsAliasWhoseAncestorSwappedToSensitiveDuringScan
 // pins the scan-time ancestor swap: an alias whose intermediate directory is
 // replaced by a link to .git between the lexical resolution and the rooted

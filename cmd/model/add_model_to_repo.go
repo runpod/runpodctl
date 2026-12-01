@@ -2270,8 +2270,9 @@ func containsStorageErrorMarkup(body string) bool {
 // naming the element ("StringToSign": ...), the shape an S3-compatible
 // gateway's JSON error body takes, and an assignment (StringToSign=...), the
 // query-string or config-style echo. Plain prose naming a signing field
-// ("check SignatureProvided against your key") matches none of these and
-// still comes through as a bounded excerpt.
+// ("check SignatureProvided against your key") matches none of these forms,
+// but signingFieldTextPattern, the separate bare-word scan
+// summarizeStorageError also runs, withholds it regardless of wrapper.
 var storageSigningElementPattern = regexp.MustCompile(
 	`(?:<|(?i:&(?:amp;)?lt;)|&#0*60;|&#[xX]0*3[cC];|\\u003[cC]|%3[cC])/?` +
 		signingElementNameAlternation + `\b` +
@@ -2335,10 +2336,14 @@ func summarizeStorageError(body string) string {
 	// plain-text or HTML path and echo the signature. A body the structural
 	// scan cannot read past is withheld the same way when it names a signing
 	// element in one of the escaped forms the marker pattern cannot match (see
-	// storageSigningElementPattern), and so is a body whose HTML <title> or
-	// first <h1> names a signing field in its text (see
-	// titleOrHeadingNamesSigningField), whichever wrapper carries the page.
-	if containsStorageErrorMarkup(body) || storageXMLMarkerPattern.MatchString(body) || storageSigningElementPattern.MatchString(body) || titleOrHeadingNamesSigningField(body) {
+	// storageSigningElementPattern), as is a body that names a signing field
+	// as bare words (see signingFieldTextPattern: plain prose or a JSON
+	// value), and a body whose HTML <title> or first <h1> names a signing
+	// field in its text (see titleOrHeadingNamesSigningField), whichever
+	// wrapper carries the page. Withholding a plain or JSON body that merely
+	// names a field costs the diagnostic excerpt; that is preferred to echoing
+	// a signature whose value stands beside the name.
+	if containsStorageErrorMarkup(body) || storageXMLMarkerPattern.MatchString(body) || storageSigningElementPattern.MatchString(body) || signingFieldTextPattern.MatchString(body) || titleOrHeadingNamesSigningField(body) {
 		if code, message := parseStorageErrorXML(body); code != "" || message != "" {
 			return redactedCodeMessage(code, message)
 		}

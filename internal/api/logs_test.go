@@ -492,6 +492,25 @@ func TestFollowDoesNotRetryRedirects(t *testing.T) {
 	}
 }
 
+// TestNewLogClientRejectsMalformedAPIURL pins that a control-plane url without
+// an http(s) scheme (or with no host) is refused at construction instead of
+// failing later in http.Client.Do with `unsupported protocol scheme ""`, which
+// the follow loop cannot tell from a transient transport failure and so retries
+// forever. CheckAPIURL only inspects http urls, so it never sees this shape.
+func TestNewLogClientRejectsMalformedAPIURL(t *testing.T) {
+	for _, raw := range []string{"api.example.com", "https://", "://bad", "ftp://api.example.com"} {
+		t.Run(raw, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			t.Setenv("RUNPOD_API_KEY", "test-key")
+			t.Setenv("RUNPOD_API_URL", raw)
+			if _, err := NewLogClient(); err == nil {
+				t.Fatalf("NewLogClient accepted the malformed api url %q", raw)
+			}
+		})
+	}
+}
+
 // Ctrl-c during a follow is the normal way out and must not look like a failure.
 func TestFollowReturnsNilOnContextCancel(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

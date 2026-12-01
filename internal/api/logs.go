@@ -113,8 +113,19 @@ func NewLogClient() (*LogClient, error) {
 		return nil, ErrNoCredentials
 	}
 
+	// A scheme-less or otherwise malformed control-plane url (RUNPOD_API_URL
+	// without an http(s) scheme) builds a request that fails in
+	// http.Client.Do with `unsupported protocol scheme ""`. Follow cannot tell
+	// that from a transient transport failure and would reconnect forever, so
+	// refuse it here, once, as configuration. CheckAPIURL only inspects http
+	// urls, so it never sees this shape.
+	base := restBaseURL()
+	if u, err := url.Parse(base); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("invalid api url %q: must be an absolute http or https url (check %s / the restApiUrl config key)", redact.Text(base), configenv.RESTURLEnv)
+	}
+
 	return &LogClient{
-		baseURL: restBaseURL(),
+		baseURL: base,
 		apiKey:  apiKey,
 		// no client-wide timeout, and no per-call deadline either: a --follow
 		// stream is meant to outlive any timeout the user has configured. The
@@ -597,7 +608,9 @@ func IsPermanentStreamError(err error) bool {
 	}
 	// A request that cannot even be built fails identically on every reconnect,
 	// so it is as permanent as the rejections below despite carrying no status.
-	if _, isBuildErr := errors.AsType[*requestBuildError](err); isBuildErr {
+	// The error result is used as the nil check (rather than discarded) so
+	// errcheck's check-blank is satisfied.
+	if buildErr, _ := errors.AsType[*requestBuildError](err); buildErr != nil {
 		return true
 	}
 	var apiErr *APIError
