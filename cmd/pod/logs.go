@@ -138,12 +138,8 @@ func checkPodFollowable(ctx context.Context, podID string) error {
 	}
 	pod, err := client.GetPodContext(ctx, podID)
 	if err != nil {
-		var apiErr *api.APIError
-		if errors.As(err, &apiErr) && apiErr.HTTPStatus() == http.StatusNotFound {
-			return podGoneError(podID, apiErr.HTTPStatus())
-		}
 		if api.IsPermanentStreamError(err) {
-			return err
+			return podLogsError(podID, err)
 		}
 		return nil
 	}
