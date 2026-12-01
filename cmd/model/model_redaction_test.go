@@ -191,6 +191,14 @@ func TestModelUploadErrorSnippet(t *testing.T) {
 		{"storage document after a stray '<' in a plain-text prefix",
 			`proxy said 1 < 2 <Error><SignatureProvided>deadbeefcafe</SignatureProvided></Error>`,
 			unrecognizedXMLErrorText, []string{"deadbeefcafe", "SignatureProvided"}},
+		// the structural scan matches the element's local name, so a namespace
+		// prefix does not hide the document from the lexical backstop either.
+		{"namespace-prefixed storage document after a plain-text prefix",
+			`upstream & <s3:Error><s3:SignatureProvided>deadbeefcafe</s3:SignatureProvided></s3:Error>`,
+			unrecognizedXMLErrorText, []string{"deadbeefcafe", "SignatureProvided"}},
+		{"HTML page with a prefixed storage document behind a void tag",
+			`<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><ns:Error><ns:StringToSign>deadbeefcafe</ns:StringToSign></ns:Error></body></html>`,
+			unrecognizedXMLErrorText, []string{"deadbeefcafe", "StringToSign"}},
 		{"HTML page with a void tag wrapping a storage document",
 			`<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><Error><StringToSign>deadbeefcafe</StringToSign></Error></body></html>`,
 			unrecognizedXMLErrorText, []string{"deadbeefcafe", "StringToSign"}},
@@ -239,6 +247,24 @@ func TestModelUploadErrorSnippet(t *testing.T) {
 			t.Fatalf("excerpt not bounded: %d runes", len([]rune(got)))
 		}
 	})
+}
+
+// TestStorageXMLMarkerPatternCoversElementNames keeps storageXMLMarkerPattern in
+// step with storageErrorElementNames: every element the structural scan treats as
+// a storage marker must also be recognized lexically, or a body the strict
+// decoder cannot read past would slip through to the plain-text path and echo
+// the document.
+func TestStorageXMLMarkerPatternCoversElementNames(t *testing.T) {
+	for name := range storageErrorElementNames {
+		open := "<" + name + ">"
+		if !storageXMLMarkerPattern.MatchString(open) {
+			t.Errorf("storageXMLMarkerPattern does not match %q", open)
+		}
+		closing := "</" + name + ">"
+		if !storageXMLMarkerPattern.MatchString(closing) {
+			t.Errorf("storageXMLMarkerPattern does not match %q", closing)
+		}
+	}
 }
 
 // TestModelUploadErrorSnippetKeyStraddlingTheReadLimit drives the production
