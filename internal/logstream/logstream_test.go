@@ -961,3 +961,46 @@ func TestRunIgnoresAliveWithoutFollow(t *testing.T) {
 		t.Fatalf("Run: %v", runErr)
 	}
 }
+
+// CON-2361: the liveness watch must not keep a follow open once its stream has
+// ended on its own. Alive only reports a pod that is gone, so a key revoked
+// mid-follow (a permanent 401 on the stream, nil from Alive) used to hang.
+func TestRunReturnsWhenStreamEndsWhileAliveKeepsPolling(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		if _, err := w.Write([]byte(`{"error":"unauthorized"}`)); err != nil {
+			t.Errorf("write: %v", err)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	t.Setenv(configenv.RESTURLEnv, server.URL)
+	t.Setenv(configenv.APIKeyEnv, "test-key")
+	client, err := api.NewLogClient()
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	discovery := &Discovery{
+		Interval: 10 * time.Millisecond,
+		Alive:    func(context.Context) error { return nil },
+	}
+
+	finished := make(chan error, 1)
+	go func() {
+		var runErr error
+		_ = captureStdout(t, func() {
+			runErr = Run(client, []Target{{Path: api.PodLogsPath("pod-1")}}, api.LogStreamOptions{}, &Flags{Follow: true}, output.FormatJSON, discovery)
+		})
+		finished <- runErr
+	}()
+
+	select {
+	case err := <-finished:
+		if !api.IsPermanentStreamError(err) {
+			t.Fatalf("Run returned %v, want the stream's 401", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("Run never returned: the liveness watch held the follow open after its only stream ended")
+	}
+}

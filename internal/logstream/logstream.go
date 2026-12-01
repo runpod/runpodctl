@@ -341,10 +341,14 @@ func Run(client *api.LogClient, targets []Target, opts api.LogStreamOptions, fla
 		}()
 	}
 
+	// the liveness watch stays out of the WaitGroup: it never spawns streams, and
+	// holding a slot would keep the command open forever once every stream had
+	// ended on its own (a revoked key mid-follow), since Alive only reports a
+	// pod that is gone. it is stopped and waited for after the streams drain.
+	aliveDone := make(chan struct{})
 	if flags.Follow && discovery != nil && discovery.Alive != nil {
-		// holds a WaitGroup slot like the discovery loop; cancel() ends every
-		// stream, so the slot is released and entries closes.
-		wg.Go(func() {
+		go func() {
+			defer close(aliveDone)
 			ticker := time.NewTicker(discoveryInterval(discovery))
 			defer ticker.Stop()
 			for {
@@ -361,7 +365,9 @@ func Run(client *api.LogClient, targets []Target, opts api.LogStreamOptions, fla
 					return
 				}
 			}
-		})
+		}()
+	} else {
+		close(aliveDone)
 	}
 
 	go func() {
@@ -381,6 +387,9 @@ func Run(client *api.LogClient, targets []Target, opts api.LogStreamOptions, fla
 			cancel()
 		}
 	}
+
+	cancel()
+	<-aliveDone
 
 	if writeErr != nil {
 		return writeErr
