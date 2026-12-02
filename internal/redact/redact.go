@@ -25,10 +25,12 @@ var urlPattern = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
 
 // secretParamPattern matches well-known signing parameters outside of a
 // well-formed URL, e.g. in a body excerpt that was cut off mid-URL or in a URL
-// without a scheme.
+// without a scheme. Bare Credential pairs with the provider-prefixed forms: an
+// S3-style error can echo the Authorization header's Credential=... scope (or
+// its MinIO-style credential field) without an X-Amz-/X-Goog- prefix.
 var secretParamPattern = regexp.MustCompile(
 	`(?i)\b(X-Amz-(?:Signature|Credential|Security-Token|Algorithm|Date|Expires|SignedHeaders)` +
-		`|X-Goog-(?:Signature|Credential)|AWSAccessKeyId|Signature)=[^&\s"'<>\\]*`)
+		`|X-Goog-(?:Signature|Credential)|AWSAccessKeyId|Credential|Signature)=[^&\s"'<>\\]*`)
 
 // URL returns raw reduced to scheme://host/path: userinfo, query string and
 // fragment are dropped. A network-path reference ("//user:pw@host/p?q") is

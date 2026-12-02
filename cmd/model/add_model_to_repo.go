@@ -2197,6 +2197,13 @@ var storageErrorElementNames = map[string]bool{
 // ErrorResponse precedes Error so the longer name wins the alternation.
 const storageErrorElementNameAlternation = `Code|Message|ErrorResponse|Error|StringToSign|SignatureProvided|AWSAccessKeyId|CanonicalRequest|X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential`
 
+// storageErrorNamespaceSeparator matches the separator between a namespace
+// prefix and an element's local name in the lexical backstop below: a literal
+// ':', or one quoted as a decimal or hex character reference (&#58; / &#x3a;,
+// including one level of &-re-escaping), because a proxy that escapes the
+// document escapes the colons in its tags with the brackets.
+const storageErrorNamespaceSeparator = `(?::|(?i:&(?:amp;)?#0*58;)|&#[xX]0*3[aA];)`
+
 // storageXMLMarkerPattern is the lexical backstop to containsStorageErrorMarkup.
 // The strict decoder gives up at the first malformed token, so a bare '&' or '<'
 // in a plain-text prefix, or an HTML page's void tags (<meta>, <br>), hide the
@@ -2205,13 +2212,15 @@ const storageErrorElementNameAlternation = `Code|Message|ErrorResponse|Error|Str
 // or closing tag of a storage element anywhere in such a body routes it to the
 // structural scan instead, which echoes only <Code>/<Message> or the fixed
 // unrecognized text. The structural scan matches the local name, so a namespace
-// prefix marks the same document (<s3:Error>); the pattern allows one too, or a
-// prefixed document would slip past it. Case-sensitive, like
+// prefix marks the same document (<s3:Error>); the pattern allows any number of
+// prefixes, with the ':' literal or encoded (storageErrorNamespaceSeparator), so
+// a mangled prefix chain (<a:b:Error>) or one whose colons arrive as character
+// references does not slip the document past it either. Case-sensitive, like
 // containsStorageErrorMarkup, so an HTML page's <code>/<message> element is not
 // mistaken for a storage one. Must stay in step with
 // storageErrorElementNames, which TestStorageXMLMarkerPatternCoversElementNames
 // pins.
-var storageXMLMarkerPattern = regexp.MustCompile(`</?(?:[\w.-]+:)?(?:` + storageErrorElementNameAlternation + `)[\s/>]`)
+var storageXMLMarkerPattern = regexp.MustCompile(`</?(?:[\w.-]+` + storageErrorNamespaceSeparator + `)*(?:` + storageErrorElementNameAlternation + `)[\s/>]`)
 
 // signingElementLowerNames holds the signing-material element names
 // lowercased, matched against the lowercased actual name: a gateway that
@@ -2370,13 +2379,13 @@ func summarizeStorageError(body string) string {
 	// scan cannot read past is withheld the same way when it names a signing
 	// element in one of the escaped forms the marker pattern cannot match (see
 	// storageSigningElementPattern), as is a body that names a signing field
-	// as bare words (see signingFieldTextPattern: plain prose or a JSON
-	// value), and a body whose HTML <title> or first <h1> names a signing
-	// field in its text (see titleOrHeadingNamesSigningField), whichever
-	// wrapper carries the page. Withholding a plain or JSON body that merely
+	// as bare words (see namesSigningField: plain prose or a JSON value, the
+	// name raw or entity-encoded), and a body whose HTML <title> or first <h1>
+	// names a signing field in its text (see titleOrHeadingNamesSigningField),
+	// whichever wrapper carries the page. Withholding a plain or JSON body that merely
 	// names a field costs the diagnostic excerpt; that is preferred to echoing
 	// a signature whose value stands beside the name.
-	if containsStorageErrorMarkup(body) || storageXMLMarkerPattern.MatchString(body) || storageSigningElementPattern.MatchString(body) || signingFieldTextPattern.MatchString(body) || titleOrHeadingNamesSigningField(body) {
+	if containsStorageErrorMarkup(body) || storageXMLMarkerPattern.MatchString(body) || storageSigningElementPattern.MatchString(body) || namesSigningField(body) || titleOrHeadingNamesSigningField(body) {
 		if code, message := parseStorageErrorXML(body); code != "" || message != "" {
 			// The routed branch keeps only the allowlisted <Code>/<Message>
 			// text, but a signing-field name can sit inside one of them
@@ -2422,13 +2431,14 @@ var signingFieldTextPattern = regexp.MustCompile(
 	`\b(?:` + signingElementNameAlternation + `)\b` +
 		`|\b(?:` + providerSigningElementNameAlternation + `)\b(?:[^=]|\z)`)
 
-// namesSigningField reports whether extracted HTML element text names a
-// storage signing field, in which case the element is withheld rather than
-// echoed: the field's value typically stands right beside its name, no
-// pattern with a bracket, quote or '=' can see it, and redact.Text only knows
-// the '=' form. The raw text and its unescaped form are both checked, since a
-// page can quote the name with character references (&#65;WSAccessKeyId) and
-// still render the word.
+// namesSigningField reports whether text names a storage signing field as
+// bare words, in which case the body or element it came from is withheld
+// rather than echoed: the field's value typically stands right beside its
+// name, no pattern with a bracket, quote or '=' can see it, and redact.Text
+// only knows the '=' form. The raw text and its unescaped form are both
+// checked, since a page can quote the name with character references
+// (&#65;WSAccessKeyId) and still render the word; response bodies arrive with
+// those references intact ({"detail":"&#83;ignatureProvided deadbeef"}).
 func namesSigningField(text string) bool {
 	if signingFieldTextPattern.MatchString(text) {
 		return true

@@ -97,6 +97,9 @@ func TestTextRedactsURLsAndParams(t *testing.T) {
 		`{"url":"https://h.example/k?a=1\u0026X-Amz-Signature=deadbeef0123456789"}`: `{"url":"https://h.example/k"}`,
 		// body cut off mid-URL / scheme-less: the parameter value goes, the name stays.
 		"truncated ...?X-Amz-Credential=AKIAEXAMPLE%2Fx&X-Amz-Signature=deadbeef0123456789": "truncated ...?X-Amz-Credential=REDACTED&X-Amz-Signature=REDACTED",
+		// a storage error can echo the credential without a provider prefix
+		// (the Authorization header's Credential= scope, MinIO-style text).
+		"Bad: Credential=AKIAEXAMPLE/20260101/us-east-1/s3/aws4_request": "Bad: Credential=REDACTED",
 		"no secrets here": "no secrets here",
 	}
 	for in, want := range cases {
