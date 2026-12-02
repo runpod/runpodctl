@@ -11,6 +11,7 @@ import (
 
 	"github.com/runpod/runpodctl/api"
 	"github.com/runpod/runpodctl/internal/configenv"
+	"github.com/runpod/runpodctl/internal/redact"
 	"github.com/spf13/viper"
 )
 
@@ -284,6 +285,41 @@ func TestModelUploadErrorSnippet(t *testing.T) {
 		{"lowercase storage signing material as an assignment",
 			`canonicalrequest=deadbeef`,
 			unrecognizedXMLErrorText, []string{"deadbeef", "canonicalrequest"}},
+		// the provider presign names (X-Amz-*/X-Goog-*) are withheld like the
+		// document signing names in their element, escaped and bare-word
+		// forms; only the name=value form keeps an excerpt, with the value
+		// redacted in place, because that is the shape the name takes in a
+		// presigned URL's query string.
+		{"provider presign element after a plain-text prefix",
+			`oops <X-Amz-Signature>deadbeef</X-Amz-Signature>`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "X-Amz-Signature"}},
+		{"lowercase provider presign element after a plain-text prefix",
+			`oops <x-amz-signature>deadbeef</x-amz-signature>`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "x-amz-signature"}},
+		{"HTML page wrapping a provider presign element",
+			`<html><body><X-Goog-Signature>deadbeef</X-Goog-Signature></body></html>`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "X-Goog-Signature"}},
+		{"provider presign element with percent-encoded brackets",
+			`proxy said: %3CX-Amz-Credential%3Edeadbeef%3C/X-Amz-Credential%3E`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "X-Amz-Credential"}},
+		{"provider presign element with JSON unicode-escaped brackets",
+			`{"detail":"\u003cX-Amz-Security-Token\u003edeadbeef\u003c/X-Amz-Security-Token\u003e"}`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "X-Amz-Security-Token"}},
+		{"provider presign material as a JSON object",
+			`{"X-Amz-Signature":"deadbeef0123456789","X-Goog-Credential":"AKIAEXAMPLE"}`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "AKIAEXAMPLE", "X-Amz-Signature", "X-Goog-Credential"}},
+		{"plain text naming a provider presign field as bare words is withheld",
+			`see X-Goog-Signature deadbeef here`,
+			unrecognizedXMLErrorText, []string{"X-Goog-Signature", "deadbeef"}},
+		{"JSON page title naming a provider presign field is withheld",
+			`{"detail":"<title>X-Amz-Signature deadbeef</title>"}`,
+			unrecognizedXMLErrorText, []string{"X-Amz-Signature", "deadbeef"}},
+		{"standalone provider presign assignment redacts the value in place",
+			`X-Amz-Signature=deadbeef0123456789`,
+			"X-Amz-Signature=" + redact.Placeholder, []string{"deadbeef"}},
+		{"storage document carrying provider presign elements drops them",
+			`<Error><Code>SignatureDoesNotMatch</Code><Message>bad signature</Message><X-Amz-Signature>deadbeef</X-Amz-Signature><X-Goog-Credential>AKIAEXAMPLE</X-Goog-Credential></Error>`,
+			"SignatureDoesNotMatch: bad signature", []string{"deadbeef", "AKIAEXAMPLE", "X-Amz-Signature", "X-Goog-Credential"}},
 		// a bare signing-field name is withheld in a plain or JSON body too, so
 		// a value standing beside the name (the shape no tag/quote/'=' scan
 		// sees) cannot ride along with the diagnostic excerpt.
@@ -376,6 +412,56 @@ func TestStorageXMLMarkerPatternCoversElementNames(t *testing.T) {
 	}
 }
 
+// signingProbeCaseForms exercises each signing word in canonical, lower and
+// upper case, since the scans fold letter case.
+var signingProbeCaseForms = []struct {
+	name string
+	fold func(string) string
+}{
+	{"canonical", func(w string) string { return w }},
+	{"lower", strings.ToLower},
+	{"upper", strings.ToUpper},
+}
+
+// signingProbeEncodings builds word+value in every encoding a wrapper can
+// quote it in, including bare words. The document signing names are withheld
+// word-and-value in every one; the provider presign names in every one except
+// "assignment" (see TestModelUploadErrorSnippetProviderSigningProbe).
+var signingProbeEncodings = []struct {
+	name  string
+	build func(word, value string) string
+}{
+	{"tag", func(w, v string) string { return "<" + w + ">" + v + "</" + w + ">" }},
+	{"entity tag", func(w, v string) string { return "&lt;" + w + "&gt;" + v + "&lt;/" + w + "&gt;" }},
+	{"uppercase entity tag", func(w, v string) string { return "&LT;" + w + "&GT;" + v + "&LT;/" + w + "&GT;" }},
+	{"double-escaped tag", func(w, v string) string { return "&amp;lt;" + w + "&amp;gt;" + v + "&amp;lt;/" + w + "&amp;gt;" }},
+	{"decimal character reference tag", func(w, v string) string { return "&#60;" + w + "&#62;" + v + "&#60;/" + w + "&#62;" }},
+	{"hex character reference tag", func(w, v string) string { return "&#x3c;" + w + "&#x3e;" + v + "&#x3c;/" + w + "&#x3e;" }},
+	{"percent-encoded tag", func(w, v string) string { return "%3C" + w + "%3E" + v + "%3C/" + w + "%3E" }},
+	{"json unicode-escaped tag", func(w, v string) string { return `\u003c` + w + `\u003e` + v + `\u003c/` + w + `\u003e` }},
+	{"json object key", func(w, v string) string { return `"` + w + `":"` + v + `"` }},
+	{"assignment", func(w, v string) string { return w + "=" + v }},
+	{"bare words", func(w, v string) string { return w + " " + v }},
+}
+
+// signingProbeWrappers wraps an encoded word+value in every context a body
+// can carry it.
+var signingProbeWrappers = []struct {
+	name string
+	wrap func(encoded string) string
+}{
+	{"standalone", func(e string) string { return e }},
+	{"plain-text prefix", func(e string) string { return "proxy said " + e }},
+	{"json wrapper", func(e string) string { return `{"detail":"` + e + `"}` }},
+	{"html page body", func(e string) string { return "<html><body>" + e + "</body></html>" }},
+	{"html title", func(e string) string {
+		return "<html><head><title>failed: " + e + "</title></head><body><h1>Bad Gateway</h1></body></html>"
+	}},
+	{"html first heading", func(e string) string {
+		return "<html><head><title>Proxy Error</title></head><body><h1>" + e + "</h1></body></html>"
+	}},
+}
+
 // TestModelUploadErrorSnippetSigningProbe enumerates every signing-field word
 // in canonical, lower and upper case, times every encoding a wrapper can quote
 // it in, times every wrapper context (bare, plain-text prefix, JSON, HTML page
@@ -389,53 +475,13 @@ func TestModelUploadErrorSnippetSigningProbe(t *testing.T) {
 		"StringToSign", "StringToSignBytes", "CanonicalRequest",
 		"CanonicalRequestBytes", "SignatureProvided", "AWSAccessKeyId",
 	}
-	caseForms := []struct {
-		name string
-		fold func(string) string
-	}{
-		{"canonical", func(w string) string { return w }},
-		{"lower", strings.ToLower},
-		{"upper", strings.ToUpper},
-	}
-	// every encoding, including bare words, is withheld in every wrapper.
-	encodings := []struct {
-		name  string
-		build func(word, value string) string
-	}{
-		{"tag", func(w, v string) string { return "<" + w + ">" + v + "</" + w + ">" }},
-		{"entity tag", func(w, v string) string { return "&lt;" + w + "&gt;" + v + "&lt;/" + w + "&gt;" }},
-		{"uppercase entity tag", func(w, v string) string { return "&LT;" + w + "&GT;" + v + "&LT;/" + w + "&GT;" }},
-		{"double-escaped tag", func(w, v string) string { return "&amp;lt;" + w + "&amp;gt;" + v + "&amp;lt;/" + w + "&amp;gt;" }},
-		{"decimal character reference tag", func(w, v string) string { return "&#60;" + w + "&#62;" + v + "&#60;/" + w + "&#62;" }},
-		{"hex character reference tag", func(w, v string) string { return "&#x3c;" + w + "&#x3e;" + v + "&#x3c;/" + w + "&#x3e;" }},
-		{"percent-encoded tag", func(w, v string) string { return "%3C" + w + "%3E" + v + "%3C/" + w + "%3E" }},
-		{"json unicode-escaped tag", func(w, v string) string { return `\u003c` + w + `\u003e` + v + `\u003c/` + w + `\u003e` }},
-		{"json object key", func(w, v string) string { return `"` + w + `":"` + v + `"` }},
-		{"assignment", func(w, v string) string { return w + "=" + v }},
-		{"bare words", func(w, v string) string { return w + " " + v }},
-	}
-	wrappers := []struct {
-		name string
-		wrap func(encoded string) string
-	}{
-		{"standalone", func(e string) string { return e }},
-		{"plain-text prefix", func(e string) string { return "proxy said " + e }},
-		{"json wrapper", func(e string) string { return `{"detail":"` + e + `"}` }},
-		{"html page body", func(e string) string { return "<html><body>" + e + "</body></html>" }},
-		{"html title", func(e string) string {
-			return "<html><head><title>failed: " + e + "</title></head><body><h1>Bad Gateway</h1></body></html>"
-		}},
-		{"html first heading", func(e string) string {
-			return "<html><head><title>Proxy Error</title></head><body><h1>" + e + "</h1></body></html>"
-		}},
-	}
 
 	const value = "zzSECRET99"
 	for _, word := range words {
-		for _, cf := range caseForms {
+		for _, cf := range signingProbeCaseForms {
 			w := cf.fold(word)
-			for _, enc := range encodings {
-				for _, wrap := range wrappers {
+			for _, enc := range signingProbeEncodings {
+				for _, wrap := range signingProbeWrappers {
 					t.Run(word+"/"+cf.name+"/"+enc.name+"/"+wrap.name, func(t *testing.T) {
 						body := wrap.wrap(enc.build(w, value))
 						got := modelUploadErrorSnippet(strings.NewReader(body))
@@ -444,6 +490,51 @@ func TestModelUploadErrorSnippetSigningProbe(t *testing.T) {
 						}
 						if strings.Contains(got, value) {
 							t.Fatalf("signing value %q echoed: %q", value, got)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// TestModelUploadErrorSnippetProviderSigningProbe runs the provider presign
+// names (X-Amz-*/X-Goog-*) through the same case forms, encodings and
+// wrappers as the signing probe, with one deliberate exception: the
+// "assignment" encoding (name=value) is not withheld, because that is the
+// shape the name takes in a presigned URL's query string; there the value is
+// redacted by redact.Text and the rest of the excerpt survives (the bounded
+// excerpt policy). In every other form the word and its value are withheld,
+// exactly like the document signing names.
+func TestModelUploadErrorSnippetProviderSigningProbe(t *testing.T) {
+	words := []string{
+		"X-Amz-Signature", "X-Amz-Credential", "X-Amz-Security-Token",
+		"X-Goog-Signature", "X-Goog-Credential",
+	}
+
+	const value = "zzSECRET99"
+	for _, word := range words {
+		for _, cf := range signingProbeCaseForms {
+			w := cf.fold(word)
+			for _, enc := range signingProbeEncodings {
+				for _, wrap := range signingProbeWrappers {
+					t.Run(word+"/"+cf.name+"/"+enc.name+"/"+wrap.name, func(t *testing.T) {
+						body := wrap.wrap(enc.build(w, value))
+						got := modelUploadErrorSnippet(strings.NewReader(body))
+						if enc.name == "assignment" {
+							// the value must be redacted in place (or the body
+							// withheld); the name itself may stay, as it does
+							// in a scrubbed URL.
+							if strings.Contains(got, value) {
+								t.Fatalf("presign value %q echoed unredacted: %q", value, got)
+							}
+							return
+						}
+						if strings.Contains(got, w) {
+							t.Fatalf("presign word %q echoed: %q", w, got)
+						}
+						if strings.Contains(got, value) {
+							t.Fatalf("presign value %q echoed: %q", value, got)
 						}
 					})
 				}
