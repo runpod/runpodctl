@@ -2177,20 +2177,25 @@ const unrecognizedXMLErrorText = "unrecognized XML error response"
 // page's <code> element is not mistaken for a storage <Code>; the signing
 // names fold (see signingElementLowerNames).
 var storageErrorElementNames = map[string]bool{
-	"Code":              true,
-	"Message":           true,
-	"Error":             true,
-	"ErrorResponse":     true,
-	"StringToSign":      true,
-	"SignatureProvided": true,
-	"AWSAccessKeyId":    true,
-	"CanonicalRequest":  true,
+	"Code":                 true,
+	"Message":              true,
+	"Error":                true,
+	"ErrorResponse":        true,
+	"StringToSign":         true,
+	"SignatureProvided":    true,
+	"AWSAccessKeyId":       true,
+	"CanonicalRequest":     true,
+	"X-Amz-Signature":      true,
+	"X-Amz-Credential":     true,
+	"X-Amz-Security-Token": true,
+	"X-Goog-Signature":     true,
+	"X-Goog-Credential":    true,
 }
 
 // storageErrorElementNameAlternation spells storageErrorElementNames as a
 // regexp alternation for storageXMLMarkerPattern; the two must stay in step.
 // ErrorResponse precedes Error so the longer name wins the alternation.
-const storageErrorElementNameAlternation = `Code|Message|ErrorResponse|Error|StringToSign|SignatureProvided|AWSAccessKeyId|CanonicalRequest`
+const storageErrorElementNameAlternation = `Code|Message|ErrorResponse|Error|StringToSign|SignatureProvided|AWSAccessKeyId|CanonicalRequest|X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential`
 
 // storageXMLMarkerPattern is the lexical backstop to containsStorageErrorMarkup.
 // The strict decoder gives up at the first malformed token, so a bare '&' or '<'
@@ -2214,6 +2219,8 @@ var storageXMLMarkerPattern = regexp.MustCompile(`</?(?:[\w.-]+:)?(?:` + storage
 // not slip signing material past the scan. Only the signing names fold, on
 // both scans: none of these words is a standard HTML element, so folding them
 // cannot misclassify a proxy page the way folding Code/Message/Error could.
+// The x-amz-*/x-goog-* names are the same signing material as elements: the
+// presign names a provider's error document echoes the credential under.
 var signingElementLowerNames = map[string]bool{
 	"stringtosign":          true,
 	"stringtosignbytes":     true,
@@ -2221,11 +2228,31 @@ var signingElementLowerNames = map[string]bool{
 	"canonicalrequestbytes": true,
 	"signatureprovided":     true,
 	"awsaccesskeyid":        true,
+	"x-amz-signature":       true,
+	"x-amz-credential":      true,
+	"x-amz-security-token":  true,
+	"x-goog-signature":      true,
+	"x-goog-credential":     true,
 }
 
 // signingElementNameAlternation matches one signing-material element name in
 // the lexical scans below; the (?i: folds case like signingElementLowerNames.
 const signingElementNameAlternation = `(?i:StringToSign(?:Bytes)?|CanonicalRequest(?:Bytes)?|SignatureProvided|AWSAccessKeyId)`
+
+// providerSigningElementNameAlternation matches the presign names an
+// S3/GCS-style error document carries when it echoes the request's signing
+// material back as elements or fields: the X-Amz-*/X-Goog-* query-parameter
+// names that hold the signature, the credential or the session token. The (?i:
+// folds case like signingElementLowerNames. It joins every scan the document
+// signing names run EXCEPT the value-by-'=' forms (storageSigningElementPattern's
+// assignment alternative, and the '=' case of the bare-word scan): unlike the
+// document signing names, these names also appear in every presigned URL's
+// query string, and there redact.Text already strips the value while the
+// bounded excerpt keeps the rest of the body for diagnosis (the tests for a
+// plain-text URL echo and a URL truncated mid-signature pin that excerpt, so
+// withholding such bodies would do no good for redaction and would lose the
+// diagnostics the excerpt policy keeps).
+const providerSigningElementNameAlternation = `(?i:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential)`
 
 // containsStorageErrorMarkup reports, structurally, whether body carries a
 // storage error element anywhere. Decoding stops at the first marker found or
@@ -2249,13 +2276,15 @@ func containsStorageErrorMarkup(body string) bool {
 // storageSigningElementPattern is the lexical backstop to
 // containsStorageErrorMarkup for the elements that carry signing material
 // (the string-to-sign, the canonical request, their byte dumps, the provided
-// signature and the access key id). The structural scan gives up at the first
-// malformed token, so a stray "<" in a plain-text prefix, unbalanced HTML
-// (<br>), JSON-escaped attribute quotes, or markup escaped as &lt; or \u003c
-// would otherwise hide such a document and send it down a path that echoes
-// text. The names are S3 signing-error element names and nothing else uses
-// them, so an opening or closing tag of one in any of those encodings is
-// enough to withhold the body. The names fold case, like the structural
+// signature and the access key id, and the X-Amz-*/X-Goog-* presign names a
+// provider's error document echoes the credential under). The structural
+// scan gives up at the first malformed token, so a stray "<" in a plain-text
+// prefix, unbalanced HTML (<br>), JSON-escaped attribute quotes, or markup
+// escaped as &lt; or \u003c would otherwise hide such a document and send it
+// down a path that echoes text. As element names these strings occur only in
+// storage signing errors,
+// so an opening or closing tag of one in any of those encodings is enough to
+// withhold the body. The names fold case, like the structural
 // scan's signing names: <stringtosign> and <AWSACCESSKEYID> are the same
 // words to a lowercasing gateway.
 //
@@ -2269,14 +2298,18 @@ func containsStorageErrorMarkup(body string) bool {
 // bracket at all and are matched on the bare word instead: a JSON object key
 // naming the element ("StringToSign": ...), the shape an S3-compatible
 // gateway's JSON error body takes, and an assignment (StringToSign=...), the
-// query-string or config-style echo. Plain prose naming a signing field
-// ("check SignatureProvided against your key") matches none of these forms,
-// but signingFieldTextPattern, the separate bare-word scan
-// summarizeStorageError also runs, withholds it regardless of wrapper.
+// query-string or config-style echo. The assignment form carries only the
+// document signing names, not the X-Amz-*/X-Goog-* presign names: those are
+// also the query-parameter names of every presigned URL, and a body echoing
+// such a URL keeps its bounded, redact.Text-scrubbed excerpt instead of being
+// withheld whole (see providerSigningElementNameAlternation). Plain prose
+// naming a signing field ("check SignatureProvided against your key") matches
+// none of these forms, but signingFieldTextPattern, the separate bare-word
+// scan summarizeStorageError also runs, withholds it regardless of wrapper.
 var storageSigningElementPattern = regexp.MustCompile(
 	`(?:<|(?i:&(?:amp;)?lt;)|&#0*60;|&#[xX]0*3[cC];|\\u003[cC]|%3[cC])/?` +
-		signingElementNameAlternation + `\b` +
-		`|"` + signingElementNameAlternation + `"\s*:` +
+		`(?:` + signingElementNameAlternation + `|` + providerSigningElementNameAlternation + `)\b` +
+		`|"(?:` + signingElementNameAlternation + `|` + providerSigningElementNameAlternation + `)"\s*:` +
 		`|` + signingElementNameAlternation + `=`)
 
 // markupTagPattern matches one markup tag, for reducing a proxy's HTML error
@@ -2380,8 +2413,14 @@ func summarizeStorageError(body string) string {
 // prose, case folded like the tag scans. storageSigningElementPattern's
 // forms (a tag bracket, a quoted JSON key, an '=') do not match the shape a
 // signing field takes inside page text, where name and value sit as
-// space-separated words ("AWSAccessKeyId AKIA...").
-var signingFieldTextPattern = regexp.MustCompile(`\b` + signingElementNameAlternation + `\b`)
+// space-separated words ("AWSAccessKeyId AKIA..."). A provider presign name
+// is matched the same way except when '=' follows it directly: that is the
+// shape the name takes in a presigned URL's query string, where redact.Text
+// already strips the value and the excerpt keeps the surrounding body (see
+// providerSigningElementNameAlternation).
+var signingFieldTextPattern = regexp.MustCompile(
+	`\b(?:` + signingElementNameAlternation + `)\b` +
+		`|\b(?:` + providerSigningElementNameAlternation + `)\b(?:[^=]|\z)`)
 
 // namesSigningField reports whether extracted HTML element text names a
 // storage signing field, in which case the element is withheld rather than
