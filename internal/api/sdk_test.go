@@ -97,6 +97,45 @@ func TestSDKRedirectIsNotFollowed(t *testing.T) {
 	}
 }
 
+func TestSDKRedirectDropsCredentialsFromLocation(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "https://user:pw@files.example.com/a/b?X-Amz-Signature=sig123&token=tok#frag")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer server.Close()
+
+	err := newV2TestClient(t, server).DeleteNetworkVolume("vol-1")
+	if err == nil {
+		t.Fatal("expected a redirect error")
+	}
+	msg := err.Error()
+	for _, leaked := range []string{"pw", "sig123", "tok", "frag", "X-Amz-Signature"} {
+		if strings.Contains(msg, leaked) {
+			t.Errorf("error %q leaks %q", msg, leaked)
+		}
+	}
+	if !strings.Contains(msg, "https://files.example.com/a/b") {
+		t.Errorf("error %q should still name the redirect target", msg)
+	}
+}
+
+func TestSDKResponseBodyIsBounded(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"id":"`)
+		chunk := strings.Repeat("a", 1<<20)
+		for i := 0; i <= maxResponseBytes>>20; i++ {
+			_, _ = io.WriteString(w, chunk)
+		}
+		_, _ = io.WriteString(w, `"}`)
+	}))
+	defer server.Close()
+
+	_, err := newV2TestClient(t, server).GetNetworkVolume("vol-1")
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("err = %v, want a response size limit error", err)
+	}
+}
+
 func TestRequireIDRejectsEmptyAndDotSegments(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		t.Errorf("unexpected request %s", r.URL.Path)

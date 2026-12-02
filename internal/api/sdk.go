@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -75,7 +76,7 @@ func sdkSendContext(ctx context.Context, sdk *runpod.Client, call sdkRequest) ([
 		return nil, fmt.Errorf("request failed: %w", err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBoundedBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -86,13 +87,48 @@ func sdkSendContext(ctx context.Context, sdk *runpod.Client, call sdkRequest) ([
 		return nil, &APIError{
 			Status:  resp.StatusCode,
 			Code:    codeForStatus(resp.StatusCode),
-			Message: fmt.Sprintf("api redirected (status %d) to %q; redirects are not followed", resp.StatusCode, resp.Header.Get("Location")),
+			Message: fmt.Sprintf("api redirected (status %d) to %q; redirects are not followed", resp.StatusCode, redirectTarget(resp.Header.Get("Location"))),
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, parseAPIError(body, resp.StatusCode)
 	}
 	return body, nil
+}
+
+// maxResponseBytes (32 MiB, about 33.5 MB) bounds how much of one response the cli buffers, so a
+// hostile or broken server cannot make it hold hundreds of megabytes. Real
+// responses (the largest are listings) are far smaller.
+const maxResponseBytes = 32 << 20
+
+// readBoundedBody reads body up to maxResponseBytes and fails when the server
+// sent more, instead of truncating into invalid json.
+func readBoundedBody(body io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(body, maxResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxResponseBytes {
+		return nil, fmt.Errorf("response exceeds %d MiB limit", maxResponseBytes>>20)
+	}
+	return data, nil
+}
+
+// redirectTarget renders a redirect's Location for an error message. The header
+// is server-supplied and can carry credentials (a presigned url's query,
+// userinfo), so only the scheme, host and path are kept, cut to a short length.
+func redirectTarget(location string) string {
+	const maxLen = 256
+	u, err := url.Parse(location)
+	if err != nil {
+		return "(unparseable location)"
+	}
+	u.User, u.RawQuery, u.Fragment = nil, "", ""
+	out := u.String()
+	if len(out) > maxLen {
+		out = strings.ToValidUTF8(out[:maxLen], "") + "..."
+	}
+	return out
 }
 
 // sdkAllPages walks a cursor-paginated list. fetch gets the cursor for the next
