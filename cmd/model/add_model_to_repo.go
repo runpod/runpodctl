@@ -2496,39 +2496,135 @@ func providerNameWithholds(rest string) bool {
 
 // providerNameProseFollower reports whether the text directly after a
 // provider presign name mentions the parameter in prose rather than carrying
-// its value: prose punctuation stuck to the name, as in the required-
-// parameters message ("Query-string authentication version 4 requires the
-// X-Amz-Algorithm, X-Amz-Credential, X-Amz-Signature, X-Amz-Date and
-// X-Amz-SignedHeaders parameters"), or the word "parameter", as in the
-// region-mismatch message ("Error parsing the X-Amz-Credential parameter;
-// the region 'us-east-1' is wrong"). The word must end on a word break and
-// must not introduce an assignment, which would carry a value after all
-// ("X-Amz-Credential parameter=deadbeef").
+// its value. It recognizes only the shapes AWS's AuthorizationQueryParameters
+// messages take, and fails closed on everything else, because redact.Text
+// knows only the name=value form and is no backstop for a bare signature, an
+// access key id or a session token standing beside the name:
+//
+//   - a list of presign names, as in the required-parameters message ("requires
+//     the X-Amz-Algorithm, X-Amz-Credential, X-Amz-Signature, X-Amz-Date and
+//     X-Amz-SignedHeaders parameters"): ',' or ';' then another presign-shaped
+//     name, optionally after "and"/"or", or " and "/" or " then one. A ',' or
+//     ';' before anything else ("X-Amz-Signature, deadbeefcafe") withholds.
+//   - the word "parameter(s)" closing the clause, as in the region-mismatch
+//     message ("Error parsing the X-Amz-Credential parameter; the region
+//     'us-east-1' is wrong"): end of text, or '.', ')', ';' or ',' followed by
+//     end of text or a lowercase prose word (see proseClauseFollower). The word
+//     followed by a space, ':', a quote, '=' or a token withholds ("X-Amz-
+//     Credential parameter 'AKIA...' is malformed", "X-Amz-Signature
+//     parameter: deadbeefcafe", "X-Amz-Security-Token parameters FwoG...").
+//   - '.' or ')' ending the text.
 func providerNameProseFollower(rest string) bool {
 	switch rest[0] {
-	case ',', ';', '.', ')':
-		return true
+	case ',', ';':
+		return presignNameListFollower(strings.TrimLeft(rest[1:], " \t"))
+	case '.', ')':
+		return rest[1:] == ""
+	case ' ':
+		return parameterWordFollower(rest[1:]) || presignNameConjunctionFollower(rest[1:])
 	}
-	lower := strings.ToLower(rest)
-	for _, word := range []string{" parameters", " parameter"} {
-		remainder, ok := strings.CutPrefix(lower, word)
-		if !ok || (remainder != "" && isWordByte(remainder[0])) {
+	return false
+}
+
+// presignNameListFollower reports whether rest (the text after a ',' or ';'
+// following a presign name, leading blanks trimmed) continues a list of
+// presign names: another presign-shaped name, or "and"/"or" and then one.
+func presignNameListFollower(rest string) bool {
+	return presignNamePrefix(rest) || presignNameConjunctionFollower(rest)
+}
+
+// presignNameConjunctionFollower reports whether rest starts with "and " or
+// "or " followed by a presign-shaped name, the tail of a name list
+// ("X-Amz-Credential and X-Amz-Date").
+func presignNameConjunctionFollower(rest string) bool {
+	for _, conj := range []string{"and ", "or "} {
+		if after, ok := cutPrefixFold(rest, conj); ok {
+			return presignNamePrefix(strings.TrimLeft(after, " \t"))
+		}
+	}
+	return false
+}
+
+// cutPrefixFold is strings.CutPrefix with an ASCII case-insensitive prefix.
+func cutPrefixFold(s, prefix string) (string, bool) {
+	if len(s) < len(prefix) || !strings.EqualFold(s[:len(prefix)], prefix) {
+		return s, false
+	}
+	return s[len(prefix):], true
+}
+
+// parameterWordFollower reports whether rest (the text after the space that
+// follows a presign name) is the word "parameter" or "parameters" closing the
+// clause: at end of text, or followed by '.', ')', ';' or ',' and then end of
+// text or a lowercase prose word. Any other follower can introduce the
+// parameter's value and withholds.
+func parameterWordFollower(rest string) bool {
+	for _, word := range []string{"parameters", "parameter"} {
+		remainder, ok := cutPrefixFold(rest, word)
+		if !ok {
 			continue
 		}
-		if after := strings.TrimLeft(remainder, " \t"); after == "" || after[0] != '=' {
+		if remainder == "" {
 			return true
+		}
+		switch remainder[0] {
+		case '.', ')', ';', ',':
+			return proseClauseFollower(remainder[1:])
 		}
 		return false
 	}
 	return false
 }
 
-// isWordByte reports whether c continues a word (a letter or a digit), so
-// " parameterX" is not mistaken for the word "parameter".
-func isWordByte(c byte) bool {
+// proseClauseFollower reports whether rest, the text after the punctuation
+// closing a "parameter" clause, is empty or starts (after blanks) with a
+// lowercase prose word: lowercase letters only, ending at a non-token byte,
+// and not an eight-plus letter run of hex digits ("deadbeefcafe"), which reads
+// as a signature rather than a word.
+func proseClauseFollower(rest string) bool {
+	trimmed := strings.TrimLeft(rest, " \t")
+	if trimmed == "" {
+		return true
+	}
+	if trimmed == rest {
+		return false
+	}
+	n := 0
+	hex := true
+	for n < len(trimmed) && 'a' <= trimmed[n] && trimmed[n] <= 'z' {
+		if trimmed[n] > 'f' {
+			hex = false
+		}
+		n++
+	}
+	if n == 0 || (n < len(trimmed) && isValueTokenByte(trimmed[n])) {
+		return false
+	}
+	return !hex || n < 8
+}
+
+// presignNameShapePattern matches the shape of a provider presign parameter
+// name (X-Amz-Date, X-Goog-SignedHeaders): letter-only hyphenated words, so a
+// value dressed as one ("X-Amz-AKIAIOSFODNN7EXAMPLE") does not qualify.
+var presignNameShapePattern = regexp.MustCompile(`^(?i:x-(?:amz|goog)(?:-[a-z]+)+)`)
+
+// presignNamePrefix reports whether rest starts with a presign-shaped name
+// that ends at a non-token byte.
+func presignNamePrefix(rest string) bool {
+	loc := presignNameShapePattern.FindStringIndex(rest)
+	if loc == nil {
+		return false
+	}
+	return loc[1] == len(rest) || !isValueTokenByte(rest[loc[1]])
+}
+
+// isValueTokenByte reports whether c can continue a credential-like token
+// (a signature, an access key id, a session token, a credential scope).
+func isValueTokenByte(c byte) bool {
 	return 'a' <= c && c <= 'z' ||
 		'A' <= c && c <= 'Z' ||
-		'0' <= c && c <= '9'
+		'0' <= c && c <= '9' ||
+		c == '/' || c == '+' || c == '_' || c == '-'
 }
 
 // titleOrHeadingNamesSigningField reports whether the text of the page <title>
