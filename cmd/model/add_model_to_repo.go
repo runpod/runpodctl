@@ -2313,8 +2313,8 @@ func containsStorageErrorMarkup(body string) bool {
 // such a URL keeps its bounded, redact.Text-scrubbed excerpt instead of being
 // withheld whole (see providerSigningElementNameAlternation). Plain prose
 // naming a signing field ("check SignatureProvided against your key") matches
-// none of these forms, but signingFieldTextPattern, the separate bare-word
-// scan summarizeStorageError also runs, withholds it regardless of wrapper.
+// none of these forms, but namesSigningField, the separate bare-word scan
+// summarizeStorageError also runs, withholds it regardless of wrapper.
 var storageSigningElementPattern = regexp.MustCompile(
 	`(?:<|(?i:&(?:amp;)?lt;)|&#0*60;|&#[xX]0*3[cC];|\\u003[cC]|%3[cC])/?` +
 		`(?:` + signingElementNameAlternation + `|` + providerSigningElementNameAlternation + `)\b` +
@@ -2382,16 +2382,22 @@ func summarizeStorageError(body string) string {
 	// as bare words (see namesSigningField: plain prose or a JSON value, the
 	// name raw or entity-encoded), and a body whose HTML <title> or first <h1>
 	// names a signing field in its text (see titleOrHeadingNamesSigningField),
-	// whichever wrapper carries the page. Withholding a plain or JSON body that merely
-	// names a field costs the diagnostic excerpt; that is preferred to echoing
-	// a signature whose value stands beside the name.
+	// whichever wrapper carries the page. Withholding a plain or JSON body
+	// that merely names a field costs the diagnostic excerpt; that is
+	// preferred to echoing a signature whose value stands beside the name.
+	// The exception is a provider presign name mentioned as prose (see
+	// providerNameProseFollower: the region-mismatch and required-parameters
+	// messages name X-Amz-Credential et al. without a value beside them);
+	// withholding those would lose the diagnostic for no redaction gain.
 	if containsStorageErrorMarkup(body) || storageXMLMarkerPattern.MatchString(body) || storageSigningElementPattern.MatchString(body) || namesSigningField(body) || titleOrHeadingNamesSigningField(body) {
 		if code, message := parseStorageErrorXML(body); code != "" || message != "" {
 			// The routed branch keeps only the allowlisted <Code>/<Message>
 			// text, but a signing-field name can sit inside one of them
 			// ("<Message>SignatureProvided deadbeef</Message>"): the same
 			// bare-word rule that withholds plain and JSON bodies applies
-			// here, so neither field goes out when it names a signing field.
+			// here, so neither field goes out when it names a signing field
+			// beside a value. A prose mention of a presign parameter names
+			// no value, and the field goes out (see namesSigningMaterial).
 			if namesSigningField(code) || namesSigningField(message) {
 				return unrecognizedXMLErrorText
 			}
@@ -2418,35 +2424,111 @@ func summarizeStorageError(body string) string {
 	return boundedRedacted(body)
 }
 
-// signingFieldTextPattern matches a signing field name as bare words in
-// prose, case folded like the tag scans. storageSigningElementPattern's
-// forms (a tag bracket, a quoted JSON key, an '=') do not match the shape a
-// signing field takes inside page text, where name and value sit as
-// space-separated words ("AWSAccessKeyId AKIA..."). A provider presign name
-// is matched the same way except when '=' follows it directly: that is the
-// shape the name takes in a presigned URL's query string, where redact.Text
-// already strips the value and the excerpt keeps the surrounding body (see
-// providerSigningElementNameAlternation).
-var signingFieldTextPattern = regexp.MustCompile(
-	`\b(?:` + signingElementNameAlternation + `)\b` +
-		`|\b(?:` + providerSigningElementNameAlternation + `)\b(?:[^=]|\z)`)
+// documentSigningFieldTextPattern matches a document signing name as bare
+// words in prose, case folded like the tag scans.
+// storageSigningElementPattern's forms (a tag bracket, a quoted JSON key, an
+// '=') do not match the shape a signing field takes inside page text, where
+// name and value sit as space-separated words ("AWSAccessKeyId AKIA...").
+var documentSigningFieldTextPattern = regexp.MustCompile(`\b(?:` + signingElementNameAlternation + `)\b`)
+
+// providerSigningFieldTextPattern matches a provider presign name
+// (X-Amz-*/X-Goog-*) as bare words, case folded like the tag scans. Unlike a
+// document signing name, a match is not by itself grounds to withhold the
+// text: provider prose mentions the parameter names without a value beside
+// them, so what follows the name decides (see providerNameWithholds).
+var providerSigningFieldTextPattern = regexp.MustCompile(`\b(?:` + providerSigningElementNameAlternation + `)\b`)
 
 // namesSigningField reports whether text names a storage signing field as
-// bare words, in which case the body or element it came from is withheld
-// rather than echoed: the field's value typically stands right beside its
-// name, no pattern with a bracket, quote or '=' can see it, and redact.Text
-// only knows the '=' form. The raw text and its unescaped form are both
-// checked, since a page can quote the name with character references
+// bare words beside a value, in which case the body or element it came from
+// is withheld rather than echoed: the field's value typically stands right
+// beside its name, no pattern with a bracket, quote or '=' can see it, and
+// redact.Text only knows the '=' form. The raw text and its unescaped form
+// are both checked, since a page can quote the name with character references
 // (&#65;WSAccessKeyId) and still render the word; response bodies arrive with
 // those references intact ({"detail":"&#83;ignatureProvided deadbeef"}).
 func namesSigningField(text string) bool {
-	if signingFieldTextPattern.MatchString(text) {
+	if namesSigningMaterial(text) {
 		return true
 	}
 	if unescaped := html.UnescapeString(text); unescaped != text {
-		return signingFieldTextPattern.MatchString(unescaped)
+		return namesSigningMaterial(unescaped)
 	}
 	return false
+}
+
+// namesSigningMaterial reports whether text names a storage signing field as
+// bare words with a value beside the name. A document signing name
+// (StringToSign, CanonicalRequest, SignatureProvided, AWSAccessKeyId) counts
+// wherever it appears: provider prose does not use those names, so a mention
+// likely stands beside the value. A provider presign name requires a look at
+// what follows it (see providerNameWithholds), because provider error
+// messages also mention those names in prose that carries no value.
+func namesSigningMaterial(text string) bool {
+	if documentSigningFieldTextPattern.MatchString(text) {
+		return true
+	}
+	for _, loc := range providerSigningFieldTextPattern.FindAllStringIndex(text, -1) {
+		if providerNameWithholds(text[loc[1]:]) {
+			return true
+		}
+	}
+	return false
+}
+
+// providerNameWithholds reports whether the text directly after a provider
+// presign name match marks the name as carrying a value (withhold) rather
+// than being mentioned (echo). '=' is exempt: that is the shape the name
+// takes in every presigned URL's query string, where redact.Text strips the
+// value and the excerpt keeps the surrounding body (see
+// providerSigningElementNameAlternation). A prose follower is exempt because
+// the mention carries no value (see providerNameProseFollower). Anything
+// else — whitespace ahead of a value, a colon, a quote, or end of text —
+// withholds.
+func providerNameWithholds(rest string) bool {
+	if rest == "" {
+		return true
+	}
+	if rest[0] == '=' {
+		return false
+	}
+	return !providerNameProseFollower(rest)
+}
+
+// providerNameProseFollower reports whether the text directly after a
+// provider presign name mentions the parameter in prose rather than carrying
+// its value: prose punctuation stuck to the name, as in the required-
+// parameters message ("Query-string authentication version 4 requires the
+// X-Amz-Algorithm, X-Amz-Credential, X-Amz-Signature, X-Amz-Date and
+// X-Amz-SignedHeaders parameters"), or the word "parameter", as in the
+// region-mismatch message ("Error parsing the X-Amz-Credential parameter;
+// the region 'us-east-1' is wrong"). The word must end on a word break and
+// must not introduce an assignment, which would carry a value after all
+// ("X-Amz-Credential parameter=deadbeef").
+func providerNameProseFollower(rest string) bool {
+	switch rest[0] {
+	case ',', ';', '.', ')':
+		return true
+	}
+	lower := strings.ToLower(rest)
+	for _, word := range []string{" parameters", " parameter"} {
+		remainder, ok := strings.CutPrefix(lower, word)
+		if !ok || (remainder != "" && isWordByte(remainder[0])) {
+			continue
+		}
+		if after := strings.TrimLeft(remainder, " \t"); after == "" || after[0] != '=' {
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+// isWordByte reports whether c continues a word (a letter or a digit), so
+// " parameterX" is not mistaken for the word "parameter".
+func isWordByte(c byte) bool {
+	return 'a' <= c && c <= 'z' ||
+		'A' <= c && c <= 'Z' ||
+		'0' <= c && c <= '9'
 }
 
 // titleOrHeadingNamesSigningField reports whether the text of the page <title>
