@@ -54,7 +54,24 @@ func startTestRelay(t *testing.T) []string {
 	return relayPorts
 }
 
-func runTestRelay() ([]string, error) {
+// The probe does not make the binds succeed: tcp.Run turns "localhost" into
+// 0.0.0.0, so anything holding a probed port off loopback (or grabbing it in
+// the probe-to-bind window) fails that bind with only a log line, and the
+// first transfer to dial the dead port panics instead of failing cleanly
+// (run 46771205073: bind on 0.0.0.0:54540 refused, then dial refused). Retry
+// the whole setup with fresh ports when any listener fails to start or come
+// up; listeners from a partial attempt leak their ports until exit, which
+// costs nothing on a fresh random pick.
+func runTestRelay() (ports []string, err error) {
+	for range 5 {
+		if ports, err = tryTestRelay(); err == nil {
+			return ports, nil
+		}
+	}
+	return nil, err
+}
+
+func tryTestRelay() ([]string, error) {
 	first := 40000 + rand.Intn(20000) //nolint:gosec // test port selection
 	open := utils.FindOpenPorts("localhost", first, 4)
 	if len(open) < 4 {
@@ -66,17 +83,30 @@ func runTestRelay() ([]string, error) {
 	}
 	// "localhost" rather than 127.0.0.1: tcp.Run rewrites the latter to
 	// 0.0.0.0, which would expose the relay off the machine.
-	go tcp.Run("error", "localhost", ports[0], "testpw", strings.Join(ports[1:], ",")) //nolint:errcheck
+	startErr := make(chan error, len(ports))
+	go func() { startErr <- tcp.Run("error", "localhost", ports[0], "testpw", strings.Join(ports[1:], ",")) }()
 	for _, p := range ports[1:] {
-		go tcp.Run("error", "localhost", p, "testpw") //nolint:errcheck
+		go func(p string) { startErr <- tcp.Run("error", "localhost", p, "testpw") }(p)
 	}
 	for range 100 {
-		if err := tcp.PingServer("localhost:" + ports[0]); err == nil {
+		select {
+		case err := <-startErr:
+			return nil, fmt.Errorf("relay port failed to start: %w", err)
+		default:
+		}
+		up := true
+		for _, p := range ports {
+			if err := tcp.PingServer("localhost:" + p); err != nil {
+				up = false
+				break
+			}
+		}
+		if up {
 			return ports, nil
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	return nil, fmt.Errorf("relay on port %s never came up", ports[0])
+	return nil, fmt.Errorf("relay on ports %s never came up", strings.Join(ports, ","))
 }
 
 func testOptions(t *testing.T, isSender bool, secret, dest string) Options {
