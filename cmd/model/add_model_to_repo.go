@@ -6,10 +6,12 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,9 +20,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/runpod/runpodctl/api"
 	internalapi "github.com/runpod/runpodctl/internal/api"
+	"github.com/runpod/runpodctl/internal/configenv"
 	"github.com/runpod/runpodctl/internal/output"
 	"github.com/runpod/runpodctl/internal/redact"
 
@@ -44,6 +48,7 @@ var (
 	addModelDirectoryPath       string
 	addModelMetadata            map[string]string
 	addModelWaitForHash         bool
+	addModelIncludeHidden       bool
 	addModelHashTimeout         time.Duration
 	addModelVerbose             bool
 	addModelDeleteAfterUpload   bool
@@ -319,6 +324,7 @@ func bindAddModelFlags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&addModelContentType, "content-type", "", "upload content type")
 	cmd.Flags().StringVar(&addModelDirectoryPath, "model-path", "", "directory containing model files to upload")
 	cmd.Flags().StringToStringVar(&addModelMetadata, "metadata", nil, "metadata key=value pairs")
+	cmd.Flags().BoolVar(&addModelIncludeHidden, "include-hidden", false, "also upload .git, .env, .env.*, .envrc, .git-credentials and .netrc entries from --model-path (skipped by default)")
 	cmd.Flags().BoolVar(&addModelWaitForHash, "wait-for-hash", false, "wait for completed model-path uploads to become deployable")
 	cmd.Flags().DurationVar(&addModelHashTimeout, "hash-timeout", modelHashWaitTimeout, "maximum duration to wait for --wait-for-hash (0 disables timeout)")
 	cmd.Flags().BoolVarP(&addModelVerbose, "verbose", "v", false, "include upload details in wait-for-hash output")
@@ -366,9 +372,12 @@ func runAddModel(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("model-path %q must be a directory", addModelDirectoryPath)
 		}
 
-		files, err := collectModelFiles(modelPath)
+		files, skipped, err := collectModelFilesWithOptions(modelPath, addModelIncludeHidden)
 		if err != nil {
 			return err
+		}
+		if skipped > 0 {
+			fmt.Fprintf(os.Stderr, "skipped %d sensitive entries (.git, .env, .env.*, .envrc, .git-credentials, .netrc) under --model-path; pass --include-hidden to upload them\n", skipped)
 		}
 		if len(files) == 0 {
 			return fmt.Errorf("model-path %q does not contain any files to upload", addModelDirectoryPath)
@@ -577,6 +586,11 @@ type scannedModelInfo struct {
 	rootDir  string
 	rootInfo os.FileInfo
 	name     string
+	// checkSensitivity records that the scan excluded sensitive entries, so
+	// the upload re-runs the confined traversal check right before opening:
+	// a benign phase between the scan-time check and the upload must not let
+	// a swapped-back sensitive ancestor through.
+	checkSensitivity bool
 }
 
 // scanRoots holds the containment roots for the duration of one scan. pin
@@ -621,6 +635,25 @@ func (s *scanRoots) open(i int) (*os.Root, os.FileInfo, error) {
 	return handle, info, nil
 }
 
+// lstat stats name (relative to root i) through the root, not the path: a
+// directory swapped for a symlink after the walk read the entry at path is
+// refused by the root instead of being followed to a file outside it. It
+// returns the root's scan-time identity along with the file's.
+func (s *scanRoots) lstat(path string, i int, name string) (info, rootInfo os.FileInfo, err error) {
+	if afterScanEntryHook != nil {
+		afterScanEntryHook(path)
+	}
+	handle, rootInfo, err := s.open(i)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err = handle.Lstat(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	return info, rootInfo, nil
+}
+
 // pin opens every containment root before the walk starts, so the first open
 // of each happens now, in one place, instead of lazily mid-walk (the blobs
 // root of a Hugging Face cache would otherwise open when the first link into
@@ -655,6 +688,12 @@ func (s *scanRoots) close() error {
 // before it is statted. Tests use it to swap paths inside that window.
 var afterScanEntryHook func(path string)
 
+// beforeTraversalCheckHook, when set, runs in the scan after an entry's rooted
+// stat and before the confined traversal sensitivity check. Tests use it to
+// move a directory again inside that second window (a benign phase between a
+// sensitive stat and a sensitive upload).
+var beforeTraversalCheckHook func(path string)
+
 // errSymlinkOutsideModelPath is the sentinel for a symlink that resolves outside
 // the containment roots.
 var errSymlinkOutsideModelPath = errors.New("model-path contains a symlink that points outside it")
@@ -671,14 +710,49 @@ const symlinkOutsideModelPathHint = "To fix: copy the real files into the direct
 // pointing anywhere else is refused rather than silently uploading a file that
 // is not part of --model-path. Symlinked directories, FIFOs, devices and other
 // non-regular files are refused too.
+//
+// Version-control and secret files (see isSensitiveModelEntry) are skipped; use
+// collectModelFilesWithOptions to include them.
 func collectModelFiles(dir string) ([]modelFile, error) {
+	files, _, err := collectModelFilesWithOptions(dir, false)
+	return files, err
+}
+
+// isSensitiveModelEntry reports whether a directory entry is one that is almost
+// never part of a model and commonly holds credentials or history: a `.git` entry
+// (directory, or the gitfile of a worktree/submodule), and these files: `.env`,
+// `.env.*`, `.envrc` (direnv, often exports tokens), `.git-credentials` and
+// `.netrc`. Names are compared lowercased, since on a case-insensitive volume
+// `.ENV` is the same file as `.env`. Other dotfiles, such as .gitattributes or
+// .huggingface/, are legitimate model content and are not matched; a directory
+// that merely has an env-like name (`.env.d/`, a virtualenv `.env/`) is not
+// matched either.
+func isSensitiveModelEntry(name string, isDir bool) bool {
+	name = strings.ToLower(name)
+	if name == ".git" {
+		return true
+	}
+	if isDir {
+		return false
+	}
+	switch name {
+	case ".env", ".envrc", ".git-credentials", ".netrc":
+		return true
+	}
+	return strings.HasPrefix(name, ".env.")
+}
+
+// collectModelFilesWithOptions is collectModelFiles with control over sensitive
+// entries. skipped counts the entries left out (a `.git` directory counts once),
+// so the caller can say something without listing names or contents.
+func collectModelFilesWithOptions(dir string, includeHidden bool) (files []modelFile, skipped int, err error) {
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
-		return nil, fmt.Errorf("resolve model directory: %w", err)
+		return nil, 0, fmt.Errorf("resolve model directory: %w", err)
 	}
 	root, err := filepath.EvalSymlinks(absDir)
 	if err != nil {
-		return nil, fmt.Errorf("resolve model directory: %w", err)
+		return nil, 0, fmt.Errorf("resolve model directory: %w", err)
 	}
 	roots := newScanRoots(modelContainmentRoots(root))
 	// Pin the containment roots before walking (see scanRoots.pin): the first
@@ -693,7 +767,7 @@ func collectModelFiles(dir string) ([]modelFile, error) {
 	if pinErr := roots.pin(); pinErr != nil {
 		// close what pin already opened so a failing scan leaks no root
 		// descriptor; the pin error stays the primary one.
-		return nil, errors.Join(fmt.Errorf("scan model directory: %w", pinErr), roots.close())
+		return nil, 0, errors.Join(fmt.Errorf("scan model directory: %w", pinErr), roots.close())
 	}
 
 	// the resolved --model-path directory's scan-time identity, taken through
@@ -703,108 +777,255 @@ func collectModelFiles(dir string) ([]modelFile, error) {
 	// cannot pass as the scanned directory.
 	_, deleteRootInfo, err := roots.open(0)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("stat model directory: %w", err), roots.close())
+		return nil, 0, errors.Join(fmt.Errorf("stat model directory: %w", err), roots.close())
 	}
 
-	var files []modelFile
-
-	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-
-		if path == root {
-			return nil
-		}
-
-		if d.IsDir() {
-			return nil
-		}
-
-		resolved := path
-		var linkInfo os.FileInfo
-		if d.Type()&fs.ModeSymlink != 0 {
-			target, err := filepath.EvalSymlinks(path)
-			if err != nil {
-				return fmt.Errorf("resolve symlink %q: %w", path, err)
-			}
-			resolved = target
-			// keep the link's own lstat (identity-pinned like info): the delete
-			// removes the link by name and must only remove the very link that
-			// was scanned, not a same-named replacement.
-			linkInfo, err = d.Info()
-			if err != nil {
-				return fmt.Errorf("stat symlink %q: %w", path, err)
-			}
-			if pinErr := pinScanFileIdentity(linkInfo); pinErr != nil {
-				return fmt.Errorf("scan symlink %q: %w", path, pinErr)
-			}
-		}
-		rootIdx, rootRel, within := roots.locate(resolved)
-		if !within {
-			return fmt.Errorf("%w: %q resolves to %q, outside the model directory (--model-path); refusing to upload files that are not under --model-path. %s", errSymlinkOutsideModelPath, path, resolved, symlinkOutsideModelPathHint)
-		}
-
-		if afterScanEntryHook != nil {
-			afterScanEntryHook(path)
-		}
-
-		// stat through the root, not the path: a directory swapped for a symlink
-		// after the walk read this entry is refused by the root instead of being
-		// followed to a file outside it.
-		handle, rootInfo, err := roots.open(rootIdx)
-		if err != nil {
-			return fmt.Errorf("stat file %q: %w", path, err)
-		}
-		info, err := handle.Lstat(rootRel)
-		if err != nil {
-			return fmt.Errorf("stat file %q: %w", path, err)
-		}
-
-		if info.IsDir() {
-			return fmt.Errorf("encountered directory %q while collecting files", path)
-		}
-
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("model-path contains unsupported file type: %s", path)
-		}
-
-		if pinErr := pinScanFileIdentity(info); pinErr != nil {
-			return fmt.Errorf("scan %q: %w", path, pinErr)
-		}
-
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-
-		files = append(files, modelFile{
-			AbsolutePath:   path,
-			ResolvedPath:   resolved,
-			RelativePath:   filepath.ToSlash(rel),
-			Size:           info.Size(),
-			info:           &scannedModelInfo{FileInfo: info, rootDir: roots.dirs[rootIdx], rootInfo: rootInfo, name: rootRel},
-			linkInfo:       linkInfo,
-			deleteRootDir:  root,
-			deleteRootInfo: deleteRootInfo,
-			deleteName:     rel,
-		})
-
-		return nil
-	})
+	scan := &modelDirScan{root: root, roots: roots, deleteRootInfo: deleteRootInfo, includeHidden: includeHidden}
+	walkErr := filepath.WalkDir(root, scan.collectEntry)
 
 	if closeErr := roots.close(); walkErr == nil && closeErr != nil {
 		walkErr = fmt.Errorf("close model directory: %w", closeErr)
 	}
 	if walkErr != nil {
-		return nil, fmt.Errorf("scan model directory: %w", walkErr)
+		return nil, 0, fmt.Errorf("scan model directory: %w", walkErr)
 	}
 
-	sort.Slice(files, func(i, j int) bool {
-		return files[i].RelativePath < files[j].RelativePath
+	sort.Slice(scan.files, func(i, j int) bool {
+		return scan.files[i].RelativePath < scan.files[j].RelativePath
 	})
 
-	return files, nil
+	return scan.files, scan.skipped, nil
+}
+
+// modelDirScan collects the entries of one --model-path walk: the walk's
+// pinned containment roots and per-entry state, so the per-entry logic can
+// live outside the WalkDir closure.
+type modelDirScan struct {
+	root           string
+	roots          *scanRoots
+	deleteRootInfo os.FileInfo
+	includeHidden  bool
+	files          []modelFile
+	skipped        int
+}
+
+// collectEntry handles one walked entry: sensitive names are skipped by name
+// alone (never followed or stat'ed), every other file is symlink-resolved,
+// located inside the containment roots, statted through the pinned root, and
+// appended when it is the regular file the confined traversal says it is.
+func (s *modelDirScan) collectEntry(path string, d fs.DirEntry, walkErr error) error {
+	if walkErr != nil {
+		return walkErr
+	}
+
+	if path == s.root {
+		return nil
+	}
+
+	// decided on the name alone and before symlink resolution, so a skipped
+	// entry is never followed or stat'ed.
+	if !s.includeHidden && isSensitiveModelEntry(d.Name(), d.IsDir()) {
+		s.skipped++
+		if d.IsDir() {
+			return filepath.SkipDir
+		}
+		return nil
+	}
+
+	if d.IsDir() {
+		return nil
+	}
+
+	resolved, linkInfo, err := resolveEntryTarget(path, d)
+	if err != nil {
+		return err
+	}
+	rootIdx, rootRel, within := s.roots.locate(resolved)
+	if !within {
+		return fmt.Errorf("%w: %q resolves to %q, outside the model directory (--model-path); refusing to upload files that are not under --model-path. %s", errSymlinkOutsideModelPath, path, resolved, symlinkOutsideModelPathHint)
+	}
+
+	info, rootInfo, statErr := s.roots.lstat(path, rootIdx, rootRel)
+	if statErr != nil {
+		return fmt.Errorf("stat file %q: %w", path, statErr)
+	}
+
+	// the entry name alone is not enough: a benign-looking link to .env or
+	// into .git would otherwise upload the excluded file under its alias, so
+	// the components the confined resolution actually traverses are checked
+	// too (not the stale lexical `resolved`).
+	if !s.includeHidden {
+		if beforeTraversalCheckHook != nil {
+			beforeTraversalCheckHook(path)
+		}
+		sensitive, sensErr := s.traversesSensitive(path, rootIdx, rootRel, info.IsDir())
+		if sensErr != nil {
+			return sensErr
+		}
+		if sensitive {
+			s.skipped++
+			return nil
+		}
+	}
+
+	if info.IsDir() {
+		return fmt.Errorf("encountered directory %q while collecting files", path)
+	}
+
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("model-path contains unsupported file type: %s", path)
+	}
+
+	if pinErr := pinScanFileIdentity(info); pinErr != nil {
+		return fmt.Errorf("scan %q: %w", path, pinErr)
+	}
+
+	rel, err := filepath.Rel(s.root, path)
+	if err != nil {
+		return err
+	}
+
+	if err := validateModelRelativePath(filepath.ToSlash(rel)); err != nil {
+		return err
+	}
+
+	s.files = append(s.files, modelFile{
+		AbsolutePath:   path,
+		ResolvedPath:   resolved,
+		RelativePath:   filepath.ToSlash(rel),
+		Size:           info.Size(),
+		info:           &scannedModelInfo{FileInfo: info, rootDir: s.roots.dirs[rootIdx], rootInfo: rootInfo, name: rootRel, checkSensitivity: !s.includeHidden},
+		linkInfo:       linkInfo,
+		deleteRootDir:  s.root,
+		deleteRootInfo: s.deleteRootInfo,
+		deleteName:     rel,
+	})
+
+	return nil
+}
+
+// resolveEntryTarget resolves a walked file entry to its upload path: the
+// fully symlink-resolved path and, for a link, the link's own pinned lstat
+// (the delete removes the link by name and must only remove the very link
+// that was scanned, not a same-named replacement).
+func resolveEntryTarget(path string, d fs.DirEntry) (resolved string, linkInfo os.FileInfo, err error) {
+	resolved = path
+	if d.Type()&fs.ModeSymlink == 0 {
+		return resolved, nil, nil
+	}
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", nil, fmt.Errorf("resolve symlink %q: %w", path, err)
+	}
+	resolved = target
+	linkInfo, err = d.Info()
+	if err != nil {
+		return "", nil, fmt.Errorf("stat symlink %q: %w", path, err)
+	}
+	if pinErr := pinScanFileIdentity(linkInfo); pinErr != nil {
+		return "", nil, fmt.Errorf("scan symlink %q: %w", path, pinErr)
+	}
+	return resolved, linkInfo, nil
+}
+
+// traversesSensitive reports whether the path actually traversed to a file
+// inside a containment root contains an excluded (sensitive) entry, per the
+// confined resolution through the pinned root (see resolveInRoot): a
+// directory swapped for a link to .git after the lexical resolution must not
+// upload a sensitive file under its alias.
+func (s *modelDirScan) traversesSensitive(path string, rootIdx int, rootRel string, isDir bool) (bool, error) {
+	handle, _, err := s.roots.open(rootIdx)
+	if err != nil {
+		return false, fmt.Errorf("stat file %q: %w", path, err)
+	}
+	traversed, err := resolveInRoot(handle, rootRel)
+	if err != nil {
+		return false, fmt.Errorf("resolve %q through the model directory: %w", path, err)
+	}
+	return traversedHasSensitiveEntry(traversed, isDir), nil
+}
+
+// resolveInRoot returns the path components within root that opening rel
+// actually traverses: every component is lstat'ed through the root and links
+// are followed via the root's own Readlink, so the result names the directory
+// entries in place right now, not the entries an earlier lexical resolution
+// (from before a possible swap) saw. Resolution stays confined to root: an
+// absolute link target resolves root-relative, and a ".." that would leave
+// the root is an error.
+func resolveInRoot(root *os.Root, rel string) ([]string, error) {
+	var stack []string
+	pending := strings.Split(rel, string(filepath.Separator))
+	links := 0
+	for len(pending) > 0 {
+		comp := pending[0]
+		pending = pending[1:]
+		switch comp {
+		case "", ".":
+			continue
+		case "..":
+			if len(stack) == 0 {
+				return nil, fmt.Errorf("%q resolves outside the model directory", rel)
+			}
+			stack = stack[:len(stack)-1]
+			continue
+		}
+		stack = append(stack, comp)
+		cur := strings.Join(stack, string(filepath.Separator))
+		info, err := root.Lstat(cur)
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		links++
+		if links > 40 {
+			return nil, fmt.Errorf("too many symbolic links resolving %q", rel)
+		}
+		target, err := root.Readlink(cur)
+		if err != nil {
+			return nil, err
+		}
+		// the link's own component comes off; its target's components resolve
+		// from the link's containing directory (or from the root for an
+		// absolute target, which the root confines the same way on open). The
+		// target is NOT filepath.Clean'd first: the kernel resolves ".." by
+		// popping the real directory resolved so far, so a link chain such as
+		// x -> .git/sub, safe -> x/../secret must land on .git/secret, not on
+		// the lexically cleaned "secret".
+		stack = stack[:len(stack)-1]
+		if filepath.IsAbs(target) {
+			stack = stack[:0]
+			target = strings.TrimPrefix(target, string(filepath.Separator))
+		}
+		pending = append(strings.Split(target, string(filepath.Separator)), pending...)
+	}
+	return stack, nil
+}
+
+// traversedHasSensitiveEntry reports whether any component on the path
+// actually traversed to a file is a sensitive entry (see isSensitiveModelEntry):
+// all but the last are directories, the last is a directory when isDir.
+func traversedHasSensitiveEntry(components []string, isDir bool) bool {
+	for i, comp := range components {
+		if isSensitiveModelEntry(comp, i < len(components)-1 || isDir) {
+			return true
+		}
+	}
+	return false
+}
+
+// validateModelRelativePath rejects a file name that cannot be represented
+// faithfully in the upload manifest: control characters (newline included) and
+// backslashes are valid in a unix file name but are sent as typed and mean
+// something different to the server, other tools, and terminals that print them.
+func validateModelRelativePath(rel string) error {
+	for _, r := range rel {
+		if r == '\\' || unicode.IsControl(r) {
+			return fmt.Errorf("model-path contains a file whose name has a backslash or control character (%q); rename it before uploading", rel)
+		}
+	}
+	return nil
 }
 
 // modelContainmentRoots returns the directories a resolved file may live in:
@@ -856,6 +1077,86 @@ func relWithin(root, path string) (string, bool) {
 // window; it is nil in production.
 var betweenLstatAndOpenHook func(path string)
 
+// beforeScannedOpenHook, when set, runs in openScannedModelFile after the
+// upload-time traversal recheck and immediately before the open. Tests use it
+// to swap an ancestor in exactly the check-to-open window; it is nil in
+// production.
+var beforeScannedOpenHook func(path string)
+
+// openTraversedInRoot opens the file named by comps (the components
+// resolveInRoot reports as actually traversed, already checked for sensitive
+// entries) beneath root, one component at a time, and binds every step to the
+// directory entry that was checked: each component is lstat'ed first and must
+// be a real directory (the last: a regular file), not a link, and the handle
+// then opened by that name must be the very same file (os.SameFile against the
+// lstat). An entry swapped for a link (to .git, say) or for another directory
+// or file between the lstat and the open is followed to a different file and
+// refused, and the handles held from the root down make renames above the
+// current step irrelevant. So the descriptor returned was reached only through
+// directory entries that, each at the moment it was crossed, carried the
+// checked (non-sensitive) name; no /proc fd-path lookup is needed, so it is
+// portable. What a name-based exclusion cannot see is out of its reach here
+// too: a hard link to a sensitive file, or a sensitive directory renamed to a
+// benign name, is that content under a benign name. path is only for messages.
+func openTraversedInRoot(root *os.Root, comps []string, path string) (*os.File, error) {
+	if len(comps) == 0 {
+		return nil, fmt.Errorf("refusing to upload %q: it resolves to the model directory itself", path)
+	}
+	changed := func() error {
+		return fmt.Errorf("refusing to upload %q: its path changed since it was checked", path)
+	}
+	cur := root
+	var opened []*os.Root
+	defer func() {
+		for _, r := range opened {
+			// #nosec G104 -- read-only directory handles; the opened file stays valid and a failed close leaves nothing to recover
+			r.Close() //nolint:errcheck // see the #nosec reason above
+		}
+	}()
+	for _, comp := range comps[:len(comps)-1] {
+		pre, err := cur.Lstat(comp)
+		if err != nil {
+			return nil, err
+		}
+		if !pre.IsDir() {
+			return nil, changed()
+		}
+		next, err := cur.OpenRoot(comp)
+		if err != nil {
+			return nil, err
+		}
+		opened = append(opened, next)
+		got, err := next.Stat(".")
+		if err != nil {
+			return nil, err
+		}
+		if !os.SameFile(pre, got) {
+			return nil, changed()
+		}
+		cur = next
+	}
+	last := comps[len(comps)-1]
+	pre, err := cur.Lstat(last)
+	if err != nil {
+		return nil, err
+	}
+	if !pre.Mode().IsRegular() {
+		return nil, fmt.Errorf("refusing to upload %q: it is no longer a regular file (changed since the model directory was scanned)", path)
+	}
+	file, err := cur.OpenFile(last, os.O_RDONLY|openNonblockFlag, 0)
+	if err != nil {
+		return nil, err
+	}
+	got, err := file.Stat()
+	if err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	if !os.SameFile(pre, got) {
+		return nil, errors.Join(changed(), file.Close())
+	}
+	return file, nil
+}
+
 // openScannedModelFile opens path for upload and verifies it is still the
 // regular file seen at scan time. A path that was swapped for a symlink (or
 // another file) after the scan is refused instead of followed. The lstat is
@@ -866,13 +1167,18 @@ var betweenLstatAndOpenHook func(path string)
 // it describes the file actually opened and must be a regular file with the scan
 // identity. scanned may be nil (callers outside the directory scan), in which
 // case only the regular-file checks apply. When scanned carries the scan-time
-// root (see scannedModelInfo) the file is opened beneath that root instead of by
-// path.
+// root (see scannedModelInfo) the file is opened beneath that root instead of
+// by path, and when it additionally records that the scan excluded sensitive
+// entries, the confined traversal check is re-run immediately before the open,
+// and the open walks exactly the components that check approved without
+// following any link (openTraversedInRoot), which closes the check-to-open
+// swap window portably, with no /proc fd-path lookup.
 func openScannedModelFile(path string, scanned os.FileInfo) (*os.File, os.FileInfo, error) {
 	var (
-		root     *os.Root
-		openName = path
-		identity = scanned
+		root             *os.Root
+		openName         = path
+		identity         = scanned
+		checkSensitivity = false
 	)
 	if rooted, ok := scanned.(*scannedModelInfo); ok {
 		// open beneath the scan-time root: the root itself must still be the same
@@ -893,6 +1199,7 @@ func openScannedModelFile(path string, scanned os.FileInfo) (*os.File, os.FileIn
 		}
 		openName = rooted.name
 		identity = rooted.FileInfo
+		checkSensitivity = rooted.checkSensitivity
 	}
 	lstat := os.Lstat
 	// a path open also refuses a symlink at the final component; a root open
@@ -917,6 +1224,27 @@ func openScannedModelFile(path string, scanned os.FileInfo) (*os.File, os.FileIn
 
 	if betweenLstatAndOpenHook != nil {
 		betweenLstatAndOpenHook(path)
+	}
+	if checkSensitivity {
+		// re-run the confined traversal check, this late and no earlier: the
+		// scan-time check passed in a benign window and an ancestor swapped
+		// back to something sensitive (a link to .git) since must not reach
+		// the open. The open then walks exactly the checked components and
+		// follows no link (see openTraversedInRoot), so a swap in the
+		// check-to-open window cannot redirect it either.
+		traversed, resolveErr := resolveInRoot(root, openName)
+		if resolveErr != nil {
+			return nil, nil, fmt.Errorf("refusing to upload %q: %w", path, resolveErr)
+		}
+		if traversedHasSensitiveEntry(traversed, false) {
+			return nil, nil, fmt.Errorf("refusing to upload %q: its path traverses a sensitive entry", path)
+		}
+		open = func(string) (*os.File, error) {
+			return openTraversedInRoot(root, traversed, path)
+		}
+	}
+	if beforeScannedOpenHook != nil {
+		beforeScannedOpenHook(path)
 	}
 	file, err := open(openName)
 	if err != nil {
@@ -1417,6 +1745,10 @@ func shellDoubleQuoteValue(value string) string {
 	return replacer.Replace(value)
 }
 
+// modelUploadSessionFailed is the terminal upload-session status the server
+// returns (with success: true) when it could not assemble the object.
+const modelUploadSessionFailed = "FAILED"
+
 // uploadModelFiles creates upload sessions for every file in files, modelRepoUploadBatchSize at
 // a time, then uploads their bytes. The first batch's response establishes modelVersionUUID and
 // every later batch is pinned to it, so a chunked manifest still lands on one model version.
@@ -1504,6 +1836,12 @@ func uploadModelFiles(files []modelFile, baseInput *api.CreateModelRepoUploadInp
 			return fail(fmt.Errorf("expected %d completed sessions, got %d", len(uploadedFiles), len(completions)))
 		}
 		for i, completion := range completions {
+			if completion == nil {
+				return fail(fmt.Errorf("complete upload sessions: missing result for %s", uploadedFiles[i].RelativePath))
+			}
+			if strings.EqualFold(strings.TrimSpace(completion.Status), modelUploadSessionFailed) {
+				return fail(fmt.Errorf("upload of %s failed: the server finalized its session with status %s", uploadedFiles[i].RelativePath, boundedRedacted(completion.Status)))
+			}
 			uploadedFiles[i].SessionID = completion.SessionID
 			uploadedFiles[i].Status = completion.Status
 		}
@@ -1641,7 +1979,13 @@ const modelUploadErrorBodyLimit = 4096
 // ResponseHeaderTimeout guards a stalled server once the body has been sent
 // without capping a legitimately long large-part upload; http.DefaultClient
 // (used before) had no timeouts at all, so a hung connection blocked forever.
+//
+// Redirects are never followed. The part/complete URLs are presigned and
+// server-supplied; go would replay a redirected PUT/POST as a body-less GET to
+// wherever the response points, which reports success for an upload that never
+// happened. The 3xx is returned and rejected by the status checks instead.
 var modelUploadHTTPClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	Transport: &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -1758,6 +2102,9 @@ func doModelUploadRequest(ctx context.Context, what string, newReq func() (*http
 		resp, err := doGuardedModelUploadAttempt(ctx, newReq)
 		retryAfter := ""
 		switch {
+		case errors.Is(err, errUploadSourceShrank):
+			// the file changed under us; a retry re-reads the same short file.
+			return nil, fmt.Errorf("%s: %w", what, err)
 		case err != nil:
 			lastErr = fmt.Errorf("%s: %w", what, err)
 		case isRetryableUploadStatus(resp.StatusCode):
@@ -1825,8 +2172,10 @@ const unrecognizedXMLErrorText = "unrecognized XML error response"
 // the document cannot route it to the plain-text path. A body carrying any of
 // them is parsed structurally, where only the allowlisted <Code>/<Message> text
 // comes out and every other element is dropped (the signature, access key id
-// and string-to-sign live in arbitrary ones). The comparison is case-sensitive
-// so an HTML page's <code> element is not mistaken for a storage <Code>.
+// and string-to-sign live in arbitrary ones). The document names
+// (Code/Message/Error/ErrorResponse) compare case-sensitively, so an HTML
+// page's <code> element is not mistaken for a storage <Code>; the signing
+// names fold (see signingElementLowerNames).
 var storageErrorElementNames = map[string]bool{
 	"Code":              true,
 	"Message":           true,
@@ -1859,6 +2208,25 @@ const storageErrorElementNameAlternation = `Code|Message|ErrorResponse|Error|Str
 // pins.
 var storageXMLMarkerPattern = regexp.MustCompile(`</?(?:[\w.-]+:)?(?:` + storageErrorElementNameAlternation + `)[\s/>]`)
 
+// signingElementLowerNames holds the signing-material element names
+// lowercased, matched against the lowercased actual name: a gateway that
+// changes the letter case of the tags (<stringtosign>, <awsaccesskeyid>) must
+// not slip signing material past the scan. Only the signing names fold, on
+// both scans: none of these words is a standard HTML element, so folding them
+// cannot misclassify a proxy page the way folding Code/Message/Error could.
+var signingElementLowerNames = map[string]bool{
+	"stringtosign":          true,
+	"stringtosignbytes":     true,
+	"canonicalrequest":      true,
+	"canonicalrequestbytes": true,
+	"signatureprovided":     true,
+	"awsaccesskeyid":        true,
+}
+
+// signingElementNameAlternation matches one signing-material element name in
+// the lexical scans below; the (?i: folds case like signingElementLowerNames.
+const signingElementNameAlternation = `(?i:StringToSign(?:Bytes)?|CanonicalRequest(?:Bytes)?|SignatureProvided|AWSAccessKeyId)`
+
 // containsStorageErrorMarkup reports, structurally, whether body carries a
 // storage error element anywhere. Decoding stops at the first marker found or
 // the first malformed token, so it sees a document only while the body stays
@@ -1871,19 +2239,63 @@ func containsStorageErrorMarkup(body string) bool {
 		if err != nil {
 			return false
 		}
-		if start, ok := tok.(xml.StartElement); ok && storageErrorElementNames[start.Name.Local] {
+		if start, ok := tok.(xml.StartElement); ok &&
+			(storageErrorElementNames[start.Name.Local] || signingElementLowerNames[strings.ToLower(start.Name.Local)]) {
 			return true
 		}
 	}
 }
 
+// storageSigningElementPattern is the lexical backstop to
+// containsStorageErrorMarkup for the elements that carry signing material
+// (the string-to-sign, the canonical request, their byte dumps, the provided
+// signature and the access key id). The structural scan gives up at the first
+// malformed token, so a stray "<" in a plain-text prefix, unbalanced HTML
+// (<br>), JSON-escaped attribute quotes, or markup escaped as &lt; or \u003c
+// would otherwise hide such a document and send it down a path that echoes
+// text. The names are S3 signing-error element names and nothing else uses
+// them, so an opening or closing tag of one in any of those encodings is
+// enough to withhold the body. The names fold case, like the structural
+// scan's signing names: <stringtosign> and <AWSACCESSKEYID> are the same
+// words to a lowercasing gateway.
+//
+// A gateway or proxy that escapes the document escapes the tag bracket too,
+// in more ways than the original two: it is recognized as a literal "<", a
+// named entity in any case (&lt; / &LT;, including one level of re-escaping
+// as &amp;lt;), a decimal or hex character reference (&#60; / &#x3c;), a JSON
+// unicode escape (\u003c) or a percent encoding (%3C), so a proxy page quoting
+// the body in any of those forms cannot smuggle signing material past the
+// scan into a title/h1 echo or a plain-text excerpt. Two carriers have no
+// bracket at all and are matched on the bare word instead: a JSON object key
+// naming the element ("StringToSign": ...), the shape an S3-compatible
+// gateway's JSON error body takes, and an assignment (StringToSign=...), the
+// query-string or config-style echo. Plain prose naming a signing field
+// ("check SignatureProvided against your key") matches none of these forms,
+// but signingFieldTextPattern, the separate bare-word scan
+// summarizeStorageError also runs, withholds it regardless of wrapper.
+var storageSigningElementPattern = regexp.MustCompile(
+	`(?:<|(?i:&(?:amp;)?lt;)|&#0*60;|&#[xX]0*3[cC];|\\u003[cC]|%3[cC])/?` +
+		signingElementNameAlternation + `\b` +
+		`|"` + signingElementNameAlternation + `"\s*:` +
+		`|` + signingElementNameAlternation + `=`)
+
 // markupTagPattern matches one markup tag, for reducing a proxy's HTML error
 // page to its readable text.
 var markupTagPattern = regexp.MustCompile(`<[^>]*>`)
 
+// htmlTitlePattern and htmlFirstHeadingPattern capture the only two parts of a
+// proxy's HTML error page that are echoed: the page <title> and the first
+// <h1>. Case-insensitive, like the HTML they parse, and non-greedy so nested
+// markup inside an element is kept for stripMarkupTags rather than swallowed
+// past its close tag.
+var (
+	htmlTitlePattern        = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+	htmlFirstHeadingPattern = regexp.MustCompile(`(?is)<h1[^>]*>(.*?)</h1>`)
+)
+
 // looksLikeHTML reports whether body reads as an HTML document (a proxy's
-// 502/504 page), the only markup shape whose text is safe to echo. Case does
-// not matter.
+// 502/504 page), the only markup shape from which any text (its title and
+// first heading) is echoed. Case does not matter.
 func looksLikeHTML(body string) bool {
 	lower := strings.ToLower(body)
 	for _, prefix := range []string{"<html", "<!doctype", "<head", "<body"} {
@@ -1921,18 +2333,38 @@ func summarizeStorageError(body string) string {
 	// redact.Text does not know them. storageXMLMarkerPattern carries the same
 	// conclusion for a body the strict decoder cannot read past (a bare '&' or
 	// '<' in the prefix, an HTML void tag), which would otherwise reach the
-	// plain-text or HTML path and echo the signature.
-	if containsStorageErrorMarkup(body) || storageXMLMarkerPattern.MatchString(body) {
+	// plain-text or HTML path and echo the signature. A body the structural
+	// scan cannot read past is withheld the same way when it names a signing
+	// element in one of the escaped forms the marker pattern cannot match (see
+	// storageSigningElementPattern), as is a body that names a signing field
+	// as bare words (see signingFieldTextPattern: plain prose or a JSON
+	// value), and a body whose HTML <title> or first <h1> names a signing
+	// field in its text (see titleOrHeadingNamesSigningField), whichever
+	// wrapper carries the page. Withholding a plain or JSON body that merely
+	// names a field costs the diagnostic excerpt; that is preferred to echoing
+	// a signature whose value stands beside the name.
+	if containsStorageErrorMarkup(body) || storageXMLMarkerPattern.MatchString(body) || storageSigningElementPattern.MatchString(body) || signingFieldTextPattern.MatchString(body) || titleOrHeadingNamesSigningField(body) {
 		if code, message := parseStorageErrorXML(body); code != "" || message != "" {
+			// The routed branch keeps only the allowlisted <Code>/<Message>
+			// text, but a signing-field name can sit inside one of them
+			// ("<Message>SignatureProvided deadbeef</Message>"): the same
+			// bare-word rule that withholds plain and JSON bodies applies
+			// here, so neither field goes out when it names a signing field.
+			if namesSigningField(code) || namesSigningField(message) {
+				return unrecognizedXMLErrorText
+			}
 			return redactedCodeMessage(code, message)
 		}
 		return unrecognizedXMLErrorText
 	}
-	// A proxy's HTML error document alone keeps a readable excerpt for
-	// diagnosis. The storage scan runs first so an HTML page wrapping a storage
-	// error document cannot echo that document's element text.
+	// A proxy's HTML error document alone is reduced to its <title> and first
+	// <h1>: those name the failure, and the rest of the page (a proxy
+	// diagnostic block echoing the request line, host and query, and so the
+	// presigned signature) is dropped rather than excerpted. The storage scan
+	// runs first so an HTML page wrapping a storage error document cannot echo
+	// that document's element text.
 	if looksLikeHTML(body) {
-		return boundedRedacted(stripMarkupTags(body))
+		return htmlErrorSummary(body)
 	}
 	// Any other markup-leading body is neither HTML nor a recognized storage
 	// document: never echoed.
@@ -1944,7 +2376,74 @@ func summarizeStorageError(body string) string {
 	return boundedRedacted(body)
 }
 
-// stripMarkupTags reduces an HTML error page to its text: tags are dropped
+// signingFieldTextPattern matches a signing field name as bare words in
+// prose, case folded like the tag scans. storageSigningElementPattern's
+// forms (a tag bracket, a quoted JSON key, an '=') do not match the shape a
+// signing field takes inside page text, where name and value sit as
+// space-separated words ("AWSAccessKeyId AKIA...").
+var signingFieldTextPattern = regexp.MustCompile(`\b` + signingElementNameAlternation + `\b`)
+
+// namesSigningField reports whether extracted HTML element text names a
+// storage signing field, in which case the element is withheld rather than
+// echoed: the field's value typically stands right beside its name, no
+// pattern with a bracket, quote or '=' can see it, and redact.Text only knows
+// the '=' form. The raw text and its unescaped form are both checked, since a
+// page can quote the name with character references (&#65;WSAccessKeyId) and
+// still render the word.
+func namesSigningField(text string) bool {
+	if signingFieldTextPattern.MatchString(text) {
+		return true
+	}
+	if unescaped := html.UnescapeString(text); unescaped != text {
+		return signingFieldTextPattern.MatchString(unescaped)
+	}
+	return false
+}
+
+// titleOrHeadingNamesSigningField reports whether the text of the page <title>
+// or first <h1> anywhere in body names a storage signing field, whatever wraps
+// the page (an HTML document, a JSON error object quoting one). Such a body is
+// withheld whole, like any other body the signing scans recognize: not in
+// parts, since the element that does not carry the name can still carry the
+// value.
+func titleOrHeadingNamesSigningField(body string) bool {
+	for _, part := range []*regexp.Regexp{htmlTitlePattern, htmlFirstHeadingPattern} {
+		if m := part.FindStringSubmatch(body); len(m) > 1 && namesSigningField(stripMarkupTags(m[1])) {
+			return true
+		}
+	}
+	return false
+}
+
+// htmlErrorSummary reduces an HTML error page to the two most diagnostic,
+// least sensitive parts of it: the page <title> and the first <h1>, each with
+// any nested markup dropped. Nothing else on the page is echoed, because a
+// proxy diagnostic block (or any other element) can carry the request line,
+// host and query verbatim, and so the presigned signature; redact.Text does not
+// know which page text is a credential. Text of both is bounded and redacted.
+// A page with neither element is not echoed at all, and neither is a page
+// whose title or heading names a signing field
+// (titleOrHeadingNamesSigningField, checked by summarizeStorageError before
+// this runs).
+func htmlErrorSummary(body string) string {
+	var parts []string
+	if m := htmlTitlePattern.FindStringSubmatch(body); m != nil {
+		if title := stripMarkupTags(m[1]); title != "" {
+			parts = append(parts, title)
+		}
+	}
+	if m := htmlFirstHeadingPattern.FindStringSubmatch(body); m != nil {
+		if heading := stripMarkupTags(m[1]); heading != "" {
+			parts = append(parts, heading)
+		}
+	}
+	if len(parts) == 0 {
+		return unrecognizedXMLErrorText
+	}
+	return boundedRedacted(strings.Join(parts, ": "))
+}
+
+// stripMarkupTags reduces an HTML fragment to its text: tags are dropped
 // and the remaining runs of whitespace collapse into single spaces.
 func stripMarkupTags(s string) string {
 	return strings.Join(strings.Fields(markupTagPattern.ReplaceAllString(s, " ")), " ")
@@ -2060,6 +2559,97 @@ func doGuardedModelUploadAttempt(parent context.Context, newReq func() (*http.Re
 	return resp, nil
 }
 
+// errUploadSourceSizeChanged means the file's size at upload time differs from
+// the size seen by the directory scan, which the upload plan was built from.
+var errUploadSourceSizeChanged = errors.New("file size differs from the scan")
+
+// errUploadSourceShrank means a part's source file held fewer bytes than the
+// upload plan declared, i.e. it was truncated after the directory scan.
+var errUploadSourceShrank = errors.New("file is shorter than when it was scanned (it changed during the upload)")
+
+// exactReader yields exactly want bytes or fails. io.SectionReader reports a
+// clean EOF when the file is shorter than the section, which would let the
+// request body end early; this turns that into errUploadSourceShrank.
+type exactReader struct {
+	r    io.Reader
+	want int64
+	read int64
+}
+
+func (e *exactReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	e.read += int64(n)
+	if err == io.EOF && e.read < e.want {
+		return n, errUploadSourceShrank
+	}
+	return n, err
+}
+
+// redirectNote adds a hint to a status error when the response is a redirect
+// that the upload client deliberately did not follow.
+func redirectNote(resp *http.Response) string {
+	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
+		return " (redirect not followed)"
+	}
+	return ""
+}
+
+// validateModelUploadURL rejects a server-supplied upload url that is not https,
+// unless plain http has been opted into (see modelUploadHTTPAllowed). The url
+// comes from the api response, so a compromised or misdirected response must not
+// be able to send the file, and the presigned credential in the query, in
+// cleartext to a host of its choosing, loopback included. The url itself is
+// never put in the error: it is presigned.
+func validateModelUploadURL(what, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("%s upload url is not a valid absolute url", what)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		if modelUploadHTTPAllowed() {
+			return nil
+		}
+	}
+	return fmt.Errorf("refusing %s upload url with scheme %q on host %q: upload urls must be https; pass --insecure or set %s=1 to allow plain http (for example a local MinIO)",
+		what, boundedRedacted(u.Scheme), boundedRedacted(u.Hostname()), configenv.AllowInsecureAPIEnv)
+}
+
+// modelUploadHTTPAllowed reports whether plain-http upload urls are acceptable:
+// the user opted in (--insecure or RUNPOD_ALLOW_INSECURE_API), or the configured
+// api url is itself loopback, which means a local dev stack whose object storage
+// is local too. Nothing about the upload url itself can grant this.
+func modelUploadHTTPAllowed() bool {
+	if configenv.AllowInsecureAPI() {
+		return true
+	}
+	apiURL := configenv.GraphQLURL()
+	if apiURL == "" {
+		return false
+	}
+	u, err := url.Parse(apiURL)
+	return err == nil && configenv.IsLoopbackHost(u.Hostname())
+}
+
+// validateModelUploadPlan checks the server-supplied urls and part list before
+// the first byte is sent (a null part would otherwise nil-deref in the sort).
+func validateModelUploadPlan(upload *api.ModelRepoUpload) error {
+	if err := validateModelUploadURL("completion", upload.CompleteURL); err != nil {
+		return err
+	}
+	for i, part := range upload.Parts {
+		if part == nil {
+			return fmt.Errorf("upload part list contains a null entry at index %d", i)
+		}
+		if err := validateModelUploadURL(fmt.Sprintf("part %d", part.PartNumber), part.URL); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func completeModelUploadWithProgress(upload *api.ModelRepoUpload, artifactPath string, progress modelUploadProgress) error {
 	return completeModelUploadWithContext(context.Background(), upload, artifactPath, nil, progress)
 }
@@ -2079,6 +2669,14 @@ func completeModelUploadWithContext(ctx context.Context, upload *api.ModelRepoUp
 	}
 	defer file.Close()
 
+	// the upload batch was planned from the scan-time size; a file that shrank
+	// (or grew) since would otherwise be uploaded truncated, with every PUT and
+	// the completion succeeding. exactReader below still catches a truncation
+	// that happens after this point.
+	if scanned != nil && fileInfo.Size() != scanned.Size() {
+		return fmt.Errorf("refusing to upload %q: its size changed since the model directory was scanned (%d bytes then, %d now): %w", artifactPath, scanned.Size(), fileInfo.Size(), errUploadSourceSizeChanged)
+	}
+
 	totalSize := fileInfo.Size()
 	if totalSize == 0 {
 		if len(upload.Parts) > 0 {
@@ -2089,6 +2687,10 @@ func completeModelUploadWithContext(ctx context.Context, upload *api.ModelRepoUp
 
 	if len(upload.Parts) == 0 {
 		return fmt.Errorf("upload does not contain any parts")
+	}
+
+	if validateErr := validateModelUploadPlan(upload); validateErr != nil {
+		return validateErr
 	}
 
 	parts := make([]*api.ModelRepoUploadPart, len(upload.Parts))
@@ -2119,7 +2721,10 @@ func completeModelUploadWithContext(ctx context.Context, upload *api.ModelRepoUp
 		resp, err := doModelUploadRequest(ctx, fmt.Sprintf("upload part %d", part.PartNumber), func() (*http.Request, error) {
 			// fresh SectionReader per attempt so a retry re-reads the chunk.
 			// os.File.ReadAt (used by SectionReader) is safe for concurrent use.
-			req, reqErr := http.NewRequestWithContext(ctx, http.MethodPut, part.URL, io.NewSectionReader(file, offset, chunkSize))
+			// exactReader fails the request, rather than sending fewer bytes than
+			// the declared Content-Length, if the file shrank after the scan.
+			body := &exactReader{r: io.NewSectionReader(file, offset, chunkSize), want: chunkSize}
+			req, reqErr := http.NewRequestWithContext(ctx, http.MethodPut, part.URL, body)
 			if reqErr != nil {
 				return nil, fmt.Errorf("create request for part %d: %w", part.PartNumber, reqErr)
 			}
@@ -2131,9 +2736,9 @@ func completeModelUploadWithContext(ctx context.Context, upload *api.ModelRepoUp
 		}
 		defer resp.Body.Close()
 
-		// a non-retryable status reaches here (2xx ok, 4xx errors out).
+		// a non-retryable status reaches here (2xx ok, 3xx/4xx errors out).
 		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-			return fmt.Errorf("upload part %d failed: status %d: %s", part.PartNumber, resp.StatusCode, modelUploadErrorSnippet(resp.Body))
+			return fmt.Errorf("upload part %d failed: status %d%s: %s", part.PartNumber, resp.StatusCode, redirectNote(resp), modelUploadErrorSnippet(resp.Body))
 		}
 		etag := strings.Trim(resp.Header.Get("ETag"), "\"")
 		if etag == "" {
@@ -2185,7 +2790,7 @@ func completeModelUploadWithContext(ctx context.Context, upload *api.ModelRepoUp
 	defer resp.Body.Close()
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("completion request failed: status %d: %s", resp.StatusCode, modelUploadErrorSnippet(resp.Body))
+		return fmt.Errorf("completion request failed: status %d%s: %s", resp.StatusCode, redirectNote(resp), modelUploadErrorSnippet(resp.Body))
 	}
 
 	return nil

@@ -193,9 +193,11 @@ func sdkAllPages(label string, fetch func(cursor *string) (types.Pagination, err
 		if next == nil || *next == "" {
 			return fmt.Errorf("the api reported more pages of %s but no cursor to fetch them", label)
 		}
-		// a cursor the api already handed out would loop forever
+		// a cursor the api already handed out would loop forever; the cursor is
+		// server-supplied text, so quote the bounded redacted excerpt, not the
+		// raw value.
 		if seen[*next] {
-			return fmt.Errorf("the api repeated page cursor %q while listing %s", *next, label)
+			return fmt.Errorf("the api repeated page cursor %q while listing %s", ErrorMessageExcerpt(*next), label)
 		}
 		seen[*next] = true
 		cursor = next

@@ -205,6 +205,106 @@ func TestModelUploadErrorSnippet(t *testing.T) {
 		{"HTML page with an entity before a storage document",
 			`<html><head><meta charset="utf-8"></head><body>&nbsp;<Error><StringToSign>deadbeefcafe</StringToSign></Error></body></html>`,
 			unrecognizedXMLErrorText, []string{"deadbeefcafe", "StringToSign"}},
+		// the structural scan stops at the first malformed token, so each of
+		// these hides the storage document from it; the lexical backstop on
+		// the signing element names must still keep the body from being echoed.
+		{"storage document after a stray angle bracket in a plain-text prefix",
+			`proxy said 1 < 2 <Error><SignatureProvided>deadbeef</SignatureProvided></Error>`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "SignatureProvided"}},
+		{"HTML page with unbalanced markup wrapping a storage document",
+			`<html><body><p>bad gateway<br></p><Error><StringToSign>deadbeef</StringToSign></Error></body></html>`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "StringToSign"}},
+		{"HTML page quoting an entity-escaped storage document",
+			`<html><body><pre>&lt;Error&gt;&lt;StringToSign&gt;deadbeef&lt;/StringToSign&gt;&lt;/Error&gt;</pre></body></html>`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "StringToSign"}},
+		{"JSON-escaped storage document",
+			`{"detail":"\u003cError\u003e\u003cSignatureProvided\u003edeadbeef\u003c/SignatureProvided\u003e\u003c/Error\u003e"}`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "SignatureProvided"}},
+		{"storage document with JSON-escaped attribute quotes",
+			`{"detail":"<Error xmlns=\"urn:x\"><SignatureProvided>deadbeef</SignatureProvided></Error>"}`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "SignatureProvided"}},
+		{"S3 byte-dump signing elements",
+			`oops < <StringToSignBytes>64 65 61 64</StringToSignBytes><CanonicalRequestBytes>50 55</CanonicalRequestBytes>`,
+			unrecognizedXMLErrorText, []string{"64 65 61 64", "StringToSignBytes"}},
+		{"storage document with uppercase-escaped markup",
+			`proxy said: &LT;StringToSign&GT;deadbeef&LT;/StringToSign&GT;`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "StringToSign"}},
+		{"storage document with decimal character references",
+			`proxy said: &#60;SignatureProvided&#62;deadbeef&#60;/SignatureProvided&#62;`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "SignatureProvided"}},
+		{"storage document with hex character references",
+			`proxy said: &#x3c;CanonicalRequest&#x3e;deadbeef&#x3c;/CanonicalRequest&#x3e;`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "CanonicalRequest"}},
+		{"storage document double-escaped inside a proxy page",
+			`proxy said: &amp;lt;StringToSign&amp;gt;deadbeef&amp;lt;/StringToSign&amp;gt;`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "StringToSign"}},
+		{"percent-encoded storage document",
+			`proxy said: %3CStringToSignBytes%3Edeadbeef%3C/StringToSignBytes%3E`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "StringToSignBytes"}},
+		{"storage signing material as a JSON object",
+			`{"StringToSign":"AWS4-HMAC-SHA256 deadbeef0123456789","AWSAccessKeyId":"AKIAEXAMPLE"}`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "AKIAEXAMPLE", "StringToSign"}},
+		{"storage signing material as an assignment",
+			`StringToSign=AWS4-HMAC-SHA256 deadbeef0123456789`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "StringToSign"}},
+		{"HTML page echoing a storage document in its title is withheld whole",
+			`<html><head><title>failed: &#60;StringToSign&#62;deadbeef&#60;/StringToSign&#62;</title></head><body><h1>Bad Gateway</h1></body></html>`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "StringToSign", "Bad Gateway"}},
+		// a signing field written as bare words (no tag, quote or '=') is not
+		// seen by the lexical scans, so the title/h1 text itself is checked.
+		{"HTML page naming a signing field in its title text is withheld whole",
+			`<html><head><title>AWSAccessKeyId AKIAdeadbeef</title></head><body><h1>Bad Gateway</h1></body></html>`,
+			unrecognizedXMLErrorText, []string{"AWSAccessKeyId", "AKIAdeadbeef", "Bad Gateway"}},
+		{"HTML page naming a signing field in its first heading is withheld whole",
+			`<html><head><title>Proxy Error</title></head><body><h1>failed: AWSAccessKeyId AKIAdeadbeef</h1></body></html>`,
+			unrecognizedXMLErrorText, []string{"AWSAccessKeyId", "AKIAdeadbeef", "Proxy Error"}},
+		{"HTML page naming a signing field through character references in its title",
+			`<html><head><title>failed &#65;WSAccessKeyId AKIAdeadbeef</title></head><body><h1>Bad Gateway</h1></body></html>`,
+			unrecognizedXMLErrorText, []string{"AKIAdeadbeef", "Bad Gateway"}},
+		{"HTML title naming a signing field inside a JSON wrapper",
+			`{"detail":"<html><head><title>failed AWSAccessKeyId AKIAdeadbeef</title></head></html>"}`,
+			unrecognizedXMLErrorText, []string{"AWSAccessKeyId", "AKIAdeadbeef"}},
+		// letter case is not a hiding place either: the signing names fold on
+		// both scans.
+		{"lowercase signing element after a plain-text prefix",
+			`oops <stringtosign>deadbeef</stringtosign>`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "stringtosign"}},
+		{"uppercase signing element after a plain-text prefix",
+			`oops <SIGNATUREPROVIDED>deadbeef</SIGNATUREPROVIDED>`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "SIGNATUREPROVIDED"}},
+		{"HTML page wrapping a lowercase signing element",
+			`<html><body><stringtosign>deadbeef</stringtosign></body></html>`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "stringtosign"}},
+		{"lowercase signing element encoded as entities",
+			`proxy said &lt;stringtosign&gt;deadbeef&lt;/stringtosign&gt;`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "stringtosign"}},
+		{"lowercase storage signing material as a JSON object",
+			`{"stringtosign":"deadbeef","awsaccesskeyid":"AKIAEXAMPLE"}`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "AKIAEXAMPLE", "stringtosign"}},
+		{"lowercase storage signing material as an assignment",
+			`canonicalrequest=deadbeef`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "canonicalrequest"}},
+		// a bare signing-field name is withheld in a plain or JSON body too, so
+		// a value standing beside the name (the shape no tag/quote/'=' scan
+		// sees) cannot ride along with the diagnostic excerpt.
+		{"plain text naming a signing field as bare words is withheld",
+			`check SignatureProvided against your key`,
+			unrecognizedXMLErrorText, []string{"SignatureProvided"}},
+		{"plain text naming a signing field before its value is withheld",
+			`proxy said: StringToSign: AWS4-HMAC-SHA256 20250101 abc`,
+			unrecognizedXMLErrorText, []string{"StringToSign", "AWS4-HMAC-SHA256"}},
+		{"JSON value naming a signing field is withheld",
+			`{"error":"StringToSign 'AWS4-HMAC-SHA256 20250101 abc'"}`,
+			unrecognizedXMLErrorText, []string{"StringToSign", "AWS4-HMAC-SHA256"}},
+		// a signing-field name inside an allowlisted element is withheld too:
+		// the routed branch keeps <Code>/<Message> text, so the bare-word rule
+		// has to run against it or the value beside the name rides along.
+		{"signing field named inside the Message element is withheld whole",
+			`<Error><Code>SignatureDoesNotMatch</Code><Message>SignatureProvided deadbeefcafe</Message></Error>`,
+			unrecognizedXMLErrorText, []string{"deadbeefcafe", "SignatureProvided"}},
+		{"signing field named inside the Code element is withheld whole",
+			`<Error><Code>AWSAccessKeyId AKIAdeadbeef</Code><Message>nope</Message></Error>`,
+			unrecognizedXMLErrorText, []string{"AKIAdeadbeef", "AWSAccessKeyId"}},
 		{"malformed xml without code or message", `<Error><StringToSign>deadbeef</Str`,
 			unrecognizedXMLErrorText, []string{"deadbeef"}},
 		{"leading whitespace before the error document", "  \n<Error><Code>AccessDenied</Code></Error>",
@@ -214,9 +314,15 @@ func TestModelUploadErrorSnippet(t *testing.T) {
 		{"markup known by its Code element alone",
 			`<Code only="attr">ignored</Code>`,
 			"ignored", nil},
-		{"proxy HTML error page keeps a readable excerpt",
+		{"proxy HTML error page echoes only title and h1",
 			`<html><head><title>502 Bad Gateway</title></head><body><h1>Bad Gateway</h1><p>The proxy server received an invalid response.</p></body></html>`,
-			"502 Bad Gateway", []string{"<html>", "<title>", "<body>"}},
+			"502 Bad Gateway: Bad Gateway", []string{"<html>", "<title>", "<body>", "invalid response"}},
+		{"proxy HTML error page with only a title echoes just the title",
+			`<html><head><title>503 Service Temporarily Unavailable</title></head><body><p>body text is not echoed</p></body></html>`,
+			"503 Service Temporarily Unavailable", []string{"<title>", "body text"}},
+		{"proxy HTML error page with neither title nor h1 falls back and echoes no body text",
+			`<html><body><p>502 Bad Gateway from proxy, request line GET /x?a=b</p></body></html>`,
+			unrecognizedXMLErrorText, []string{"502", "GET /x", "proxy"}},
 		{"json body keeps its angle-bracket text", `{"message":"expected <Part> elements in request"}`,
 			`{"message":"expected <Part> elements in request"}`, nil},
 		// a bare Code start element routes the body to the storage scan even in
@@ -224,6 +330,9 @@ func TestModelUploadErrorSnippet(t *testing.T) {
 		// rather than echoed, which is accepted (no signing material can leak).
 		{"json text naming a Code element is withheld", `{"message":"missing <Code> element"}`,
 			unrecognizedXMLErrorText, nil},
+		{"JSON error fields without signing material stay verbatim",
+			`{"Code":"AccessDenied","Message":"nope"}`,
+			`{"Code":"AccessDenied","Message":"nope"}`, nil},
 		{"code text carrying a signed url", `<Error><Code>Bad</Code><Message>see https://h.example/k` + strings.ReplaceAll(testPresignedQuery, "&", "&amp;") + `</Message></Error>`,
 			"Bad: see https://h.example/k", []string{"deadbeef", "AKIAEXAMPLE"}},
 	}
@@ -263,6 +372,82 @@ func TestStorageXMLMarkerPatternCoversElementNames(t *testing.T) {
 		closing := "</" + name + ">"
 		if !storageXMLMarkerPattern.MatchString(closing) {
 			t.Errorf("storageXMLMarkerPattern does not match %q", closing)
+		}
+	}
+}
+
+// TestModelUploadErrorSnippetSigningProbe enumerates every signing-field word
+// in canonical, lower and upper case, times every encoding a wrapper can quote
+// it in, times every wrapper context (bare, plain-text prefix, JSON, HTML page
+// body, HTML <title>, HTML <h1>), and asserts neither the word nor its value
+// ever echoes. Bare words are withheld in every wrapper: a plain or JSON body
+// that only names a field (for example "check SignatureProvided against your
+// key") gives up its diagnostic excerpt rather than risk the value beside the
+// name.
+func TestModelUploadErrorSnippetSigningProbe(t *testing.T) {
+	words := []string{
+		"StringToSign", "StringToSignBytes", "CanonicalRequest",
+		"CanonicalRequestBytes", "SignatureProvided", "AWSAccessKeyId",
+	}
+	caseForms := []struct {
+		name string
+		fold func(string) string
+	}{
+		{"canonical", func(w string) string { return w }},
+		{"lower", strings.ToLower},
+		{"upper", strings.ToUpper},
+	}
+	// every encoding, including bare words, is withheld in every wrapper.
+	encodings := []struct {
+		name  string
+		build func(word, value string) string
+	}{
+		{"tag", func(w, v string) string { return "<" + w + ">" + v + "</" + w + ">" }},
+		{"entity tag", func(w, v string) string { return "&lt;" + w + "&gt;" + v + "&lt;/" + w + "&gt;" }},
+		{"uppercase entity tag", func(w, v string) string { return "&LT;" + w + "&GT;" + v + "&LT;/" + w + "&GT;" }},
+		{"double-escaped tag", func(w, v string) string { return "&amp;lt;" + w + "&amp;gt;" + v + "&amp;lt;/" + w + "&amp;gt;" }},
+		{"decimal character reference tag", func(w, v string) string { return "&#60;" + w + "&#62;" + v + "&#60;/" + w + "&#62;" }},
+		{"hex character reference tag", func(w, v string) string { return "&#x3c;" + w + "&#x3e;" + v + "&#x3c;/" + w + "&#x3e;" }},
+		{"percent-encoded tag", func(w, v string) string { return "%3C" + w + "%3E" + v + "%3C/" + w + "%3E" }},
+		{"json unicode-escaped tag", func(w, v string) string { return `\u003c` + w + `\u003e` + v + `\u003c/` + w + `\u003e` }},
+		{"json object key", func(w, v string) string { return `"` + w + `":"` + v + `"` }},
+		{"assignment", func(w, v string) string { return w + "=" + v }},
+		{"bare words", func(w, v string) string { return w + " " + v }},
+	}
+	wrappers := []struct {
+		name string
+		wrap func(encoded string) string
+	}{
+		{"standalone", func(e string) string { return e }},
+		{"plain-text prefix", func(e string) string { return "proxy said " + e }},
+		{"json wrapper", func(e string) string { return `{"detail":"` + e + `"}` }},
+		{"html page body", func(e string) string { return "<html><body>" + e + "</body></html>" }},
+		{"html title", func(e string) string {
+			return "<html><head><title>failed: " + e + "</title></head><body><h1>Bad Gateway</h1></body></html>"
+		}},
+		{"html first heading", func(e string) string {
+			return "<html><head><title>Proxy Error</title></head><body><h1>" + e + "</h1></body></html>"
+		}},
+	}
+
+	const value = "zzSECRET99"
+	for _, word := range words {
+		for _, cf := range caseForms {
+			w := cf.fold(word)
+			for _, enc := range encodings {
+				for _, wrap := range wrappers {
+					t.Run(word+"/"+cf.name+"/"+enc.name+"/"+wrap.name, func(t *testing.T) {
+						body := wrap.wrap(enc.build(w, value))
+						got := modelUploadErrorSnippet(strings.NewReader(body))
+						if strings.Contains(got, w) {
+							t.Fatalf("signing word %q echoed: %q", w, got)
+						}
+						if strings.Contains(got, value) {
+							t.Fatalf("signing value %q echoed: %q", value, got)
+						}
+					})
+				}
+			}
 		}
 	}
 }
