@@ -332,6 +332,32 @@ func TestModelUploadErrorSnippet(t *testing.T) {
 		{"JSON value naming a signing field is withheld",
 			`{"error":"StringToSign 'AWS4-HMAC-SHA256 20250101 abc'"}`,
 			unrecognizedXMLErrorText, []string{"StringToSign", "AWS4-HMAC-SHA256"}},
+		// the body-level bare-word scan sees through character references too,
+		// like the element-text scan does: a gateway quoting the name as
+		// entities cannot send the value beside it down the excerpt path.
+		{"JSON value naming a signing field through a decimal character reference",
+			`{"detail":"&#83;ignatureProvided deadbeef"}`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "ignatureProvided"}},
+		{"JSON value naming a signing field through a hex character reference",
+			`{"detail":"&#x53;ignatureProvided deadbeef"}`,
+			unrecognizedXMLErrorText, []string{"deadbeef", "ignatureProvided"}},
+		// the lexical marker follows any number of namespace prefixes, with the
+		// ':' literal or entity-encoded, so a mangled prefix chain cannot route
+		// the document's elements to the plain-text excerpt.
+		{"storage marker tags with two namespace prefixes withhold the body",
+			`prefix & <a:b:Error><a:b:Code>deadbeef</a:b:Code></a:b:Error>`,
+			unrecognizedXMLErrorText, []string{"deadbeef"}},
+		{"storage marker tags with entity-encoded namespace colons withhold the body",
+			`prefix & <a&#58;b&#58;Code>deadbeef</a&#58;b&#58;Code>`,
+			unrecognizedXMLErrorText, []string{"deadbeef"}},
+		{"storage marker tags with a hex-encoded namespace colon withhold the body",
+			`{"detail":"<a&#x3a;b:Code>deadbeef</a&#x3a;b:Code>"}`,
+			unrecognizedXMLErrorText, []string{"deadbeef"}},
+		// a bare Credential= assignment (no provider prefix) keeps its name but
+		// loses its value, inside an allowlisted element too.
+		{"credential assignment inside the Message element is masked",
+			`<Error><Code>Bad</Code><Message>Credential=deadbeef/aaa</Message></Error>`,
+			"Bad: Credential=" + redact.Placeholder, []string{"deadbeef/aaa"}},
 		// a signing-field name inside an allowlisted element is withheld too:
 		// the routed branch keeps <Code>/<Message> text, so the bare-word rule
 		// has to run against it or the value beside the name rides along.
@@ -408,6 +434,19 @@ func TestStorageXMLMarkerPatternCoversElementNames(t *testing.T) {
 		closing := "</" + name + ">"
 		if !storageXMLMarkerPattern.MatchString(closing) {
 			t.Errorf("storageXMLMarkerPattern does not match %q", closing)
+		}
+		// a namespace prefix marks the same document, however many prefixes a
+		// mangled chain carries and whether the ':' arrives literal or as a
+		// character reference.
+		for _, prefixed := range []string{
+			"<s3:" + name + ">",
+			"<a:b:" + name + ">",
+			"<a&#58;b&#58;" + name + ">",
+			"<a&#x3a;" + name + ">",
+		} {
+			if !storageXMLMarkerPattern.MatchString(prefixed) {
+				t.Errorf("storageXMLMarkerPattern does not match %q", prefixed)
+			}
 		}
 	}
 }
