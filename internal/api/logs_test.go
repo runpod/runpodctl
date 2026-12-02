@@ -9,8 +9,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/runpod/runpodctl/internal/configenv"
+	"github.com/spf13/viper"
 )
 
 // collect runs the decoder over a literal stream and returns what a sink saw.
@@ -439,6 +443,74 @@ func TestFollowDoesNotRetryFatalErrors(t *testing.T) {
 	}
 }
 
+// A server that redirects on every request is a misconfigured api url: the
+// redirect is refused, so every reconnect would meet the same answer. Follow must
+// return the error after one attempt rather than reconnecting forever.
+func TestFollowDoesNotRetryRedirects(t *testing.T) {
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var attempts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempts.Add(1)
+				http.Redirect(w, r, "/elsewhere", status)
+			}))
+			defer server.Close()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			// the real constructor, so the client under test refuses redirects
+			// the way the shipped one does.
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			t.Setenv("RUNPOD_API_KEY", "test-key")
+			t.Setenv("RUNPOD_API_URL", server.URL)
+			client, clientErr := NewLogClient()
+			if clientErr != nil {
+				t.Fatalf("NewLogClient: %v", clientErr)
+			}
+
+			var notices []string
+			err := client.Follow(ctx, "/pods/p/logs", LogStreamOptions{}, func(LogEntry) error {
+				return nil
+			}, func(msg string) { notices = append(notices, msg) })
+
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || apiErr.HTTPStatus() != status {
+				t.Fatalf("expected the %d redirect refusal to be returned, got %v", status, err)
+			}
+			if got := attempts.Load(); got != 1 {
+				t.Errorf("attempts = %d, want 1 (a refused redirect must not be retried)", got)
+			}
+			if len(notices) != 0 {
+				t.Errorf("no reconnect notice expected, got %v", notices)
+			}
+			if ctx.Err() != nil {
+				t.Error("Follow should return promptly, not run into the test deadline")
+			}
+		})
+	}
+}
+
+// TestNewLogClientRejectsMalformedAPIURL pins that a control-plane url without
+// an http(s) scheme (or with no host) is refused at construction instead of
+// failing later in http.Client.Do with `unsupported protocol scheme ""`, which
+// the follow loop cannot tell from a transient transport failure and so retries
+// forever. CheckAPIURL only inspects http urls, so it never sees this shape.
+func TestNewLogClientRejectsMalformedAPIURL(t *testing.T) {
+	for _, raw := range []string{"api.example.com", "https://", "://bad", "ftp://api.example.com"} {
+		t.Run(raw, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			t.Setenv("RUNPOD_API_KEY", "test-key")
+			t.Setenv("RUNPOD_API_URL", raw)
+			if _, err := NewLogClient(); err == nil {
+				t.Fatalf("NewLogClient accepted the malformed api url %q", raw)
+			}
+		})
+	}
+}
+
 // Ctrl-c during a follow is the normal way out and must not look like a failure.
 func TestFollowReturnsNilOnContextCancel(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -684,9 +756,17 @@ func TestIsFatalLogStreamError(t *testing.T) {
 		{"401 is fatal", &APIError{Status: 401}, true},
 		{"422 is fatal", &APIError{Status: 422}, true},
 		{"no credentials is fatal", ErrNoCredentials, true},
+		{"301 redirect is fatal", &APIError{Status: 301}, true},
+		{"307 redirect is fatal", &APIError{Status: 307}, true},
+		{"308 redirect is fatal", &APIError{Status: 308}, true},
+		{"redirect refusal from stream is fatal", &APIError{Status: 302, Code: codeForStatus(302)}, true},
 		{"429 is transient", &APIError{Status: 429}, false},
 		{"500 is transient", &APIError{Status: 500}, false},
 		{"transport failure is transient", errors.New("connection reset"), false},
+		{"insecure api url refusal is fatal", fmt.Errorf("stream: %w", configenv.ErrInsecureAPIURL), true},
+		{"wrapped insecure api url refusal is fatal", fmt.Errorf("request failed: %w", fmt.Errorf("stream: %w", configenv.ErrInsecureAPIURL)), true},
+		{"request construction failure is fatal", &requestBuildError{err: fmt.Errorf("failed to create request: %w", errors.New("invalid control character in URL"))}, true},
+		{"wrapped request construction failure is fatal", fmt.Errorf("stream: %w", &requestBuildError{err: errors.New("bad url")}), true},
 	}
 
 	for _, testCase := range cases {
@@ -725,6 +805,24 @@ func TestStreamRejectsNonEventStreamSuccess(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "text/html") {
 		t.Errorf("error = %v, want it to name what came back instead", err)
+	}
+}
+
+// Regression: a request that cannot be built at all (a control character in the
+// configured api url) is permanent: the same target fails the same way on every
+// reconnect, so a --follow must end the stream rather than spin on a retry that
+// can never succeed.
+func TestStreamRequestBuildFailureIsPermanent(t *testing.T) {
+	client := newTestLogClient("https://exa\tmple.invalid")
+	err := client.stream(context.Background(), "/pods/p/logs", LogStreamOptions{}, "", func(LogEntry) error { return nil }, nil, nil)
+	if err == nil {
+		t.Fatal("expected a request construction failure")
+	}
+	if !IsPermanentStreamError(err) {
+		t.Fatalf("a deterministic build failure must be permanent, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "failed to create request") {
+		t.Fatalf("error = %v, want it to name the failing phase", err)
 	}
 }
 
