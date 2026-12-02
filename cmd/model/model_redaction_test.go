@@ -320,6 +320,27 @@ func TestModelUploadErrorSnippet(t *testing.T) {
 		{"storage document carrying provider presign elements drops them",
 			`<Error><Code>SignatureDoesNotMatch</Code><Message>bad signature</Message><X-Amz-Signature>deadbeef</X-Amz-Signature><X-Goog-Credential>AKIAEXAMPLE</X-Goog-Credential></Error>`,
 			"SignatureDoesNotMatch: bad signature", []string{"deadbeef", "AKIAEXAMPLE", "X-Amz-Signature", "X-Goog-Credential"}},
+		// a provider presign name MENTIONED in prose carries no value beside
+		// it, so the message is echoed: the region-mismatch message names the
+		// parameter it failed to parse, and the required-parameters message
+		// lists the missing names. Withholding either loses the diagnostic.
+		{"region mismatch message naming the presign parameter echoes",
+			`<Error><Code>AuthorizationQueryParametersError</Code><Message>Error parsing the X-Amz-Credential parameter; the region 'us-east-1' is wrong; expecting 'us-west-2'</Message></Error>`,
+			"AuthorizationQueryParametersError: Error parsing the X-Amz-Credential parameter; the region 'us-east-1' is wrong; expecting 'us-west-2'", nil},
+		{"required-parameters message listing presign parameter names echoes",
+			`<Error><Code>AuthorizationQueryParametersError</Code><Message>Query-string authentication version 4 requires the X-Amz-Algorithm, X-Amz-Credential, X-Amz-Signature, X-Amz-Date and X-Amz-SignedHeaders parameters</Message></Error>`,
+			"AuthorizationQueryParametersError: Query-string authentication version 4 requires the X-Amz-Algorithm, X-Amz-Credential, X-Amz-Signature, X-Amz-Date and X-Amz-SignedHeaders parameters", nil},
+		{"plain text mentioning a presign parameter in prose echoes",
+			`Error parsing the X-Amz-Credential parameter; the region 'us-east-1' is wrong; expecting 'us-west-2'`,
+			`Error parsing the X-Amz-Credential parameter; the region 'us-east-1' is wrong; expecting 'us-west-2'`, nil},
+		// a value beside the name stays withheld: inside an allowlisted
+		// element, and when "parameter" glues the name to an assignment.
+		{"presign field named beside its value inside the Message element is withheld whole",
+			`<Error><Code>SignatureDoesNotMatch</Code><Message>X-Amz-Signature deadbeefcafe</Message></Error>`,
+			unrecognizedXMLErrorText, []string{"deadbeefcafe", "X-Amz-Signature"}},
+		{"presign name glued to a value through the word parameter is withheld",
+			`see X-Amz-Credential parameter=deadbeef`,
+			unrecognizedXMLErrorText, []string{"deadbeef"}},
 		// a bare signing-field name is withheld in a plain or JSON body too, so
 		// a value standing beside the name (the shape no tag/quote/'=' scan
 		// sees) cannot ride along with the diagnostic excerpt.
