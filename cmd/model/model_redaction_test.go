@@ -341,6 +341,37 @@ func TestModelUploadErrorSnippet(t *testing.T) {
 		{"presign name glued to a value through the word parameter is withheld",
 			`see X-Amz-Credential parameter=deadbeef`,
 			unrecognizedXMLErrorText, []string{"deadbeef"}},
+		// the prose exemption covers only the AWS shapes: a value after
+		// "parameter" (quoted, after ':', or as a bare token) or after list
+		// punctuation that does not continue a list of presign names stays
+		// withheld, inside <Message>, in plain text and in JSON alike.
+		{"presign name with parameter then a quoted credential scope is withheld",
+			`<Error><Code>AuthorizationQueryParametersError</Code><Message>X-Amz-Credential parameter 'AKIAIOSFODNN7EXAMPLE/20260101/us-east-1/s3/aws4_request' is malformed</Message></Error>`,
+			unrecognizedXMLErrorText, []string{"AKIAIOSFODNN7EXAMPLE", "X-Amz-Credential"}},
+		{"presign name with parameter colon value is withheld",
+			`<Error><Code>SignatureDoesNotMatch</Code><Message>invalid X-Amz-Signature parameter: deadbeefcafe</Message></Error>`,
+			unrecognizedXMLErrorText, []string{"deadbeefcafe", "X-Amz-Signature"}},
+		{"presign name with comma then a value inside Message is withheld",
+			`<Error><Code>SignatureDoesNotMatch</Code><Message>X-Amz-Signature, deadbeefcafe</Message></Error>`,
+			unrecognizedXMLErrorText, []string{"deadbeefcafe", "X-Amz-Signature"}},
+		{"plain text presign name with semicolon then a value is withheld",
+			`X-Amz-Signature; deadbeefcafe`,
+			unrecognizedXMLErrorText, []string{"deadbeefcafe"}},
+		{"json presign name with parameters then a token is withheld",
+			`{"detail":"X-Amz-Security-Token parameters FwoGZXIvYXdzEXAMPLETOKEN"}`,
+			unrecognizedXMLErrorText, []string{"FwoGZXIvYXdzEXAMPLETOKEN"}},
+		{"presign name with parameter semicolon then a hex run is withheld",
+			`X-Amz-Signature parameter; deadbeefcafe`,
+			unrecognizedXMLErrorText, []string{"deadbeefcafe"}},
+		{"presign name with a period then more text is withheld",
+			`X-Amz-Signature. deadbeefcafe`,
+			unrecognizedXMLErrorText, []string{"deadbeefcafe"}},
+		{"presign name with comma then a value dressed as a presign name is withheld",
+			`X-Amz-Signature, X-Amz-deadbeef01`,
+			unrecognizedXMLErrorText, []string{"deadbeef01"}},
+		{"malformed-credential message naming the presign parameter echoes",
+			`<Error><Code>AuthorizationQueryParametersError</Code><Message>Error parsing the X-Amz-Credential parameter; incorrect date format.</Message></Error>`,
+			"AuthorizationQueryParametersError: Error parsing the X-Amz-Credential parameter; incorrect date format.", nil},
 		// a bare signing-field name is withheld in a plain or JSON body too, so
 		// a value standing beside the name (the shape no tag/quote/'=' scan
 		// sees) cannot ride along with the diagnostic excerpt.
