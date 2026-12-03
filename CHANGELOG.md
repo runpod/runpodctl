@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.1.2](https://github.com/runpod/runpodctl/compare/v3.1.1...v3.1.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* **transfer:** keep test relays and clients off croc's global logger ([#414](https://github.com/runpod/runpodctl/issues/414)) ([dd4e9a6](https://github.com/runpod/runpodctl/commit/dd4e9a61c64257d3e5a680b357d0d9aa84619873))
+* **transfer:** stop relay-connect and send workers racing ([#413](https://github.com/runpod/runpodctl/issues/413)) ([fd7fd20](https://github.com/runpod/runpodctl/commit/fd7fd207aeb6b26132981c4bdd618088f56f0f19))
+
 ## [3.1.1](https://github.com/runpod/runpodctl/compare/v3.1.0...v3.1.1) (2026-11-12)
 
 
