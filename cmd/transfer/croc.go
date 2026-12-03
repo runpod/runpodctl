@@ -1234,75 +1234,90 @@ func (c *Client) processMessageFileInfo(m message.Message) (done bool, err error
 	return
 }
 
+// pakeFailed marks a failed key exchange, which transfer reports as a
+// password mismatch. Relay and connection failures are returned as they are.
+func pakeFailed(err error) error {
+	return fmt.Errorf("pake not successful: %w", err)
+}
+
 func (c *Client) processMessagePake(m message.Message) (err error) {
 	var salt []byte
 	if c.Options.IsSender {
 		c.Pake, err = pake.InitCurve([]byte(c.Options.SharedSecret[5:]), 1, string(m.Bytes2))
 		if err != nil {
-			return
+			return pakeFailed(err)
 		}
 
 		err = c.Pake.Update(m.Bytes)
 		if err != nil {
-			return
+			return pakeFailed(err)
 		}
 
 		salt = make([]byte, 8)
 		if _, rerr := rand.Read(salt); rerr != nil {
 			return rerr
 		}
-		err = message.Send(c.conn[0], c.Key, message.Message{
+		if sendErr := message.Send(c.conn[0], c.Key, message.Message{
 			Type:   message.TypePAKE,
 			Bytes:  c.Pake.Bytes(),
 			Bytes2: salt,
-		})
+		}); sendErr != nil {
+			return sendErr
+		}
 	} else {
 		err = c.Pake.Update(m.Bytes)
 		if err != nil {
-			return
+			return pakeFailed(err)
 		}
 		salt = m.Bytes2
 	}
 	key, err := c.Pake.SessionKey()
 	if err != nil {
-		return err
+		return pakeFailed(err)
 	}
 	c.Key, _, err = crypt.New(key, salt)
 	if err != nil {
-		return err
+		return pakeFailed(err)
 	}
 
+	host := c.Options.RelayAddress
+	if host != "localhost" {
+		if host, _, err = net.SplitHostPort(c.Options.RelayAddress); err != nil {
+			return err
+		}
+	}
+	room := utils.SHA256(c.Options.SharedSecret[:5])[:6]
+	// one connection per data relay, in parallel; each goroutine owns its own
+	// slot in errs and conn, so they share nothing
+	errs := make([]error, len(c.Options.RelayPorts))
 	var wg sync.WaitGroup
-	wg.Add(len(c.Options.RelayPorts))
-	for i := 0; i < len(c.Options.RelayPorts); i++ {
-		go func(j int) {
-			defer wg.Done()
-			var host string
-			if c.Options.RelayAddress == "localhost" {
-				host = c.Options.RelayAddress
-			} else {
-				host, _, err = net.SplitHostPort(c.Options.RelayAddress)
-				if err != nil {
-					return
-				}
+	for j, port := range c.Options.RelayPorts {
+		wg.Go(func() {
+			server := net.JoinHostPort(host, port)
+			conn, _, _, connErr := tcp.ConnectToTCPServer(server, c.Options.RelayPassword, fmt.Sprintf("%s-%d", room, j))
+			if connErr != nil {
+				errs[j] = fmt.Errorf("data relay %s: %w", server, connErr)
+				return
 			}
-			server := net.JoinHostPort(host, c.Options.RelayPorts[j])
-			c.conn[j+1], _, _, err = tcp.ConnectToTCPServer(
-				server,
-				c.Options.RelayPassword,
-				fmt.Sprintf("%s-%d", utils.SHA256(c.Options.SharedSecret[:5])[:6], j),
-			)
-			if err != nil {
-				panic(err)
-			}
-			if !c.Options.IsSender {
-				go c.receiveData(j)
-			}
-		}(i)
+			c.conn[j+1] = conn
+		})
 	}
 	wg.Wait()
+	if relayErr := errors.Join(errs...); relayErr != nil {
+		for j := range c.Options.RelayPorts {
+			if c.conn[j+1] != nil {
+				c.conn[j+1].Close()
+				c.conn[j+1] = nil
+			}
+		}
+		return relayErr
+	}
 
 	if !c.Options.IsSender {
+		// only once every relay is up, so a failed connect leaves no reader
+		for j := range c.Options.RelayPorts {
+			go c.receiveData(j)
+		}
 		err = message.Send(c.conn[0], c.Key, message.Message{
 			Type:    message.TypeExternalIP,
 			Message: c.ExternalIP,
@@ -1358,9 +1373,6 @@ func (c *Client) processMessage(payload []byte) (done bool, err error) {
 		return
 	case message.TypePAKE:
 		err = c.processMessagePake(m)
-		if err != nil {
-			err = fmt.Errorf("pake not successful: %w", err)
-		}
 	case message.TypeExternalIP:
 		done, err = c.processExternalIP(m)
 	case message.TypeError:
@@ -1900,9 +1912,13 @@ func chunkFits(offset int64, n int, size int64) bool {
 }
 
 func (c *Client) sendData(i int) {
+	// one sendData runs per relay port; the last to finish closes the file
 	defer func() {
+		c.mutex.Lock()
 		c.numfinished++
-		if c.numfinished == len(c.Options.RelayPorts) {
+		last := c.numfinished == len(c.Options.RelayPorts)
+		c.mutex.Unlock()
+		if last {
 			if err := c.fread.Close(); err != nil {
 				log.Errorf("error closing file: %v", err)
 			}
@@ -1957,7 +1973,9 @@ func (c *Client) sendData(i int) {
 					panic(err)
 				}
 				c.bar.Add(n) //nolint
+				c.mutex.Lock()
 				c.TotalSent += int64(n)
+				c.mutex.Unlock()
 			}
 		}
 
