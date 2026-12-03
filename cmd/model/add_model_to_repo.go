@@ -2582,18 +2582,33 @@ func parameterWordFollower(rest string) bool {
 // ("Error parsing the X-Amz-Credential parameter; the region 'us-east-1' is
 // wrong; expecting 'us-west-2'"), the malformed-date sentence ("Error parsing
 // the X-Amz-Credential parameter; incorrect date format.") and a bare
-// "expecting '<region>'". Each is a diagnostic that names no credential, and
-// each region is quoted and lowercase so a value cannot hide in the prose. The
+// "expecting '<region>'". Each is a diagnostic that names no credential. The
 // whole tail must match, up to an optional closing period; the region
 // sentence's trailing "; expecting '<region>'" clause is optional so a
 // truncated message still echoes. Accepting a sentence's first word alone
 // would echo a credential riding after it ("parameter; expecting
 // AKIAIOSFODNN7EXAMPLE"), the same leak the one-word prose test had.
+//
+// Each quoted slot accepts only a region name (see regionNamePattern), not any
+// lowercase token: a SigV4 signature is lowercase hex and a key id may be
+// lowercased, so a looser slot ('[a-z0-9-]+') would echo either one whole.
+//
+// The tail is anchored at end of text, so a region message followed by more
+// text (a "(request id ...)" suffix, or the rest of a JSON body) is withheld
+// rather than echoed: the trailing text is not vetted.
 var parameterClauseSentences = []*regexp.Regexp{
-	regexp.MustCompile(`^ the region '[a-z0-9-]+' is wrong(?:; expecting '[a-z0-9-]+')?\.?$`),
+	regexp.MustCompile(`^ the region '` + regionNamePattern + `' is wrong(?:; expecting '` + regionNamePattern + `')?\.?$`),
 	regexp.MustCompile(`^ incorrect date format\.?$`),
-	regexp.MustCompile(`^ expecting '[a-z0-9-]+'\.?$`),
+	regexp.MustCompile(`^ expecting '` + regionNamePattern + `'\.?$`),
 }
+
+// regionNamePattern matches the shape of a storage region name: a two-letter
+// area, one to three hyphenated letter-only words, and a one- or two-digit
+// number (us-east-1, eu-central-2, us-gov-west-1, ap-southeast-4), or the
+// literal "auto" (S3-compatible stores such as R2). A signature or access key
+// id has no hyphen-separated letter words ending in a short number, so it does
+// not qualify.
+const regionNamePattern = `(?:[a-z]{2}(?:-[a-z]+){1,3}-[0-9]{1,2}|auto)`
 
 // proseClauseFollower reports whether rest, the text after the punctuation
 // closing a "parameter" clause, is empty or one of the AWS sentence tails
