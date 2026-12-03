@@ -389,6 +389,40 @@ func TestModelUploadErrorSnippet(t *testing.T) {
 		{"presign name with comma then a value dressed as a presign name is withheld",
 			`X-Amz-Signature, X-Amz-deadbeef01`,
 			unrecognizedXMLErrorText, []string{"deadbeef01"}},
+		// the quoted slots of the AWS sentences accept only a region-shaped
+		// name: a 64-hex SigV4 signature or a lowercased access key id in a
+		// slot is withheld, while real region names (including a GovCloud
+		// region) still echo.
+		{"presign expecting clause quoting a 64-hex signature is withheld",
+			`X-Amz-Signature parameter; expecting '9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0'`,
+			unrecognizedXMLErrorText, []string{"9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0", "X-Amz-Signature"}},
+		{"region mismatch quoting a 64-hex signature as the region is withheld",
+			`Error parsing the X-Amz-Credential parameter; the region '9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0' is wrong`,
+			unrecognizedXMLErrorText, []string{"9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0", "X-Amz-Credential"}},
+		{"region mismatch quoting a 64-hex signature as the expected region is withheld",
+			`<Error><Code>AuthorizationQueryParametersError</Code><Message>Error parsing the X-Amz-Credential parameter; the region 'us-east-1' is wrong; expecting '9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0'</Message></Error>`,
+			unrecognizedXMLErrorText, []string{"9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0", "X-Amz-Credential"}},
+		{"presign expecting clause quoting a lowercased access key id is withheld",
+			`X-Amz-Credential parameter; expecting 'akiaiosfodnn7example'`,
+			unrecognizedXMLErrorText, []string{"akiaiosfodnn7example", "X-Amz-Credential"}},
+		{"region mismatch quoting a lowercased access key id is withheld",
+			`Error parsing the X-Amz-Credential parameter; the region 'akiaiosfodnn7example' is wrong`,
+			unrecognizedXMLErrorText, []string{"akiaiosfodnn7example", "X-Amz-Credential"}},
+		{"region mismatch naming GovCloud regions echoes",
+			`Error parsing the X-Amz-Credential parameter; the region 'us-gov-west-1' is wrong; expecting 'ap-southeast-2'`,
+			`Error parsing the X-Amz-Credential parameter; the region 'us-gov-west-1' is wrong; expecting 'ap-southeast-2'`, nil},
+		{"presign expecting clause quoting the auto region echoes",
+			`X-Amz-Credential parameter; expecting 'auto'`,
+			`X-Amz-Credential parameter; expecting 'auto'`, nil},
+		// the sentence allowlist is anchored at end of text: trailing text
+		// after a region message is not vetted, so the message is withheld
+		// (no leak; the diagnostic is lost).
+		{"region mismatch followed by a request id suffix is withheld",
+			`Error parsing the X-Amz-Credential parameter; the region 'us-east-1' is wrong; expecting 'us-west-2' (request id ABC123)`,
+			unrecognizedXMLErrorText, nil},
+		{"region mismatch inside a JSON body is withheld",
+			`{"error":"Error parsing the X-Amz-Credential parameter; the region 'us-east-1' is wrong; expecting 'us-west-2'","code":"AuthorizationQueryParametersError"}`,
+			unrecognizedXMLErrorText, nil},
 		{"malformed-credential message naming the presign parameter echoes",
 			`<Error><Code>AuthorizationQueryParametersError</Code><Message>Error parsing the X-Amz-Credential parameter; incorrect date format.</Message></Error>`,
 			"AuthorizationQueryParametersError: Error parsing the X-Amz-Credential parameter; incorrect date format.", nil},
