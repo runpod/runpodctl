@@ -2509,9 +2509,9 @@ func providerNameWithholds(rest string) bool {
 //   - the word "parameter(s)" closing the clause, as in the region-mismatch
 //     message ("Error parsing the X-Amz-Credential parameter; the region
 //     'us-east-1' is wrong"): end of text, or '.', ')', ';' or ',' followed by
-//     end of text or a lowercase prose word (see proseClauseFollower). The word
-//     followed by a space, ':', a quote, '=' or a token withholds ("X-Amz-
-//     Credential parameter 'AKIA...' is malformed", "X-Amz-Signature
+//     end of text or one of the AWS sentence tails (see proseClauseFollower).
+//     The word followed by a space, ':', a quote, '=' or a token withholds
+//     ("X-Amz-Credential parameter 'AKIA...' is malformed", "X-Amz-Signature
 //     parameter: deadbeefcafe", "X-Amz-Security-Token parameters FwoG...").
 //   - '.' or ')' ending the text.
 func providerNameProseFollower(rest string) bool {
@@ -2556,8 +2556,8 @@ func cutPrefixFold(s, prefix string) (string, bool) {
 // parameterWordFollower reports whether rest (the text after the space that
 // follows a presign name) is the word "parameter" or "parameters" closing the
 // clause: at end of text, or followed by '.', ')', ';' or ',' and then end of
-// text or a lowercase prose word. Any other follower can introduce the
-// parameter's value and withholds.
+// text or one of the AWS sentence tails (see proseClauseFollower). Any other
+// follower can introduce the parameter's value and withholds.
 func parameterWordFollower(rest string) bool {
 	for _, word := range []string{"parameters", "parameter"} {
 		remainder, ok := cutPrefixFold(rest, word)
@@ -2576,31 +2576,42 @@ func parameterWordFollower(rest string) bool {
 	return false
 }
 
+// parameterClauseSentences are complete-diagnostic patterns for the only AWS
+// sentence tails an AuthorizationQueryParametersError message may carry after
+// the punctuation closing a "parameter" clause: the region-mismatch sentence
+// ("Error parsing the X-Amz-Credential parameter; the region 'us-east-1' is
+// wrong; expecting 'us-west-2'"), the malformed-date sentence ("Error parsing
+// the X-Amz-Credential parameter; incorrect date format.") and a bare
+// "expecting '<region>'". Each is a diagnostic that names no credential, and
+// each region is quoted and lowercase so a value cannot hide in the prose. The
+// whole tail must match, up to an optional closing period; the region
+// sentence's trailing "; expecting '<region>'" clause is optional so a
+// truncated message still echoes. Accepting a sentence's first word alone
+// would echo a credential riding after it ("parameter; expecting
+// AKIAIOSFODNN7EXAMPLE"), the same leak the one-word prose test had.
+var parameterClauseSentences = []*regexp.Regexp{
+	regexp.MustCompile(`^ the region '[a-z0-9-]+' is wrong(?:; expecting '[a-z0-9-]+')?\.?$`),
+	regexp.MustCompile(`^ incorrect date format\.?$`),
+	regexp.MustCompile(`^ expecting '[a-z0-9-]+'\.?$`),
+}
+
 // proseClauseFollower reports whether rest, the text after the punctuation
-// closing a "parameter" clause, is empty or starts (after blanks) with a
-// lowercase prose word: lowercase letters only, ending at a non-token byte,
-// and not an eight-plus letter run of hex digits ("deadbeefcafe"), which reads
-// as a signature rather than a word.
+// closing a "parameter" clause, is empty or one of the AWS sentence tails
+// (see parameterClauseSentences). It is a whole-sentence allowlist rather than
+// a "reads as prose" test: the first token alone is not enough, because a
+// credential can stand in the second ("parameter; got AKIAIOSFODNN7EXAMPLE"),
+// and redact.Text is no backstop for a bare access key id, session token or
+// signature.
 func proseClauseFollower(rest string) bool {
-	trimmed := strings.TrimLeft(rest, " \t")
-	if trimmed == "" {
+	if rest == "" {
 		return true
 	}
-	if trimmed == rest {
-		return false
-	}
-	n := 0
-	hex := true
-	for n < len(trimmed) && 'a' <= trimmed[n] && trimmed[n] <= 'z' {
-		if trimmed[n] > 'f' {
-			hex = false
+	for _, sentence := range parameterClauseSentences {
+		if sentence.MatchString(rest) {
+			return true
 		}
-		n++
 	}
-	if n == 0 || (n < len(trimmed) && isValueTokenByte(trimmed[n])) {
-		return false
-	}
-	return !hex || n < 8
+	return false
 }
 
 // presignNameShapePattern matches the shape of a provider presign parameter

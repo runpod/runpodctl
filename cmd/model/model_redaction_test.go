@@ -333,6 +333,9 @@ func TestModelUploadErrorSnippet(t *testing.T) {
 		{"plain text mentioning a presign parameter in prose echoes",
 			`Error parsing the X-Amz-Credential parameter; the region 'us-east-1' is wrong; expecting 'us-west-2'`,
 			`Error parsing the X-Amz-Credential parameter; the region 'us-east-1' is wrong; expecting 'us-west-2'`, nil},
+		{"region mismatch message without the trailing expecting clause echoes",
+			`Error parsing the X-Amz-Credential parameter; the region 'us-east-1' is wrong`,
+			`Error parsing the X-Amz-Credential parameter; the region 'us-east-1' is wrong`, nil},
 		// a value beside the name stays withheld: inside an allowlisted
 		// element, and when "parameter" glues the name to an assignment.
 		{"presign field named beside its value inside the Message element is withheld whole",
@@ -341,7 +344,7 @@ func TestModelUploadErrorSnippet(t *testing.T) {
 		{"presign name glued to a value through the word parameter is withheld",
 			`see X-Amz-Credential parameter=deadbeef`,
 			unrecognizedXMLErrorText, []string{"deadbeef"}},
-		// the prose exemption covers only the AWS shapes: a value after
+		// the prose exemption covers only the AWS sentences: a value after
 		// "parameter" (quoted, after ':', or as a bare token) or after list
 		// punctuation that does not continue a list of presign names stays
 		// withheld, inside <Message>, in plain text and in JSON alike.
@@ -363,6 +366,23 @@ func TestModelUploadErrorSnippet(t *testing.T) {
 		{"presign name with parameter semicolon then a hex run is withheld",
 			`X-Amz-Signature parameter; deadbeefcafe`,
 			unrecognizedXMLErrorText, []string{"deadbeefcafe"}},
+		// the "parameter" clause continuation is an allowlist of the AWS
+		// sentences, not a "first token reads as prose" test: a credential can
+		// stand in the second token ("parameter; got AKIA..."), so a prose
+		// first word is not enough and any other continuation withholds, in
+		// plain text like inside <Message>.
+		{"presign name with parameter then a prose first word and a credential scope is withheld",
+			`Error parsing the X-Amz-Credential parameter; got AKIAIOSFODNN7EXAMPLE/20260101/us-east-1/s3/aws4_request`,
+			unrecognizedXMLErrorText, []string{"AKIAIOSFODNN7EXAMPLE", "X-Amz-Credential"}},
+		{"presign name with parameter then a prose first word and a session token is withheld",
+			`X-Amz-Security-Token parameter; token FwoGZXIvYXdzEXAMPLETOKEN`,
+			unrecognizedXMLErrorText, []string{"FwoGZXIvYXdzEXAMPLETOKEN", "X-Amz-Security-Token"}},
+		{"presign name with parameter comma then a prose first word and a signature is withheld",
+			`X-Amz-Signature parameter, was 9f8e7d6c5b4a39281706`,
+			unrecognizedXMLErrorText, []string{"9f8e7d6c5b4a39281706", "X-Amz-Signature"}},
+		{"presign name with an AWS sentence first word and a value after it is withheld",
+			`X-Amz-Signature parameter; expecting AKIAIOSFODNN7EXAMPLE`,
+			unrecognizedXMLErrorText, []string{"AKIAIOSFODNN7EXAMPLE", "X-Amz-Signature"}},
 		{"presign name with a period then more text is withheld",
 			`X-Amz-Signature. deadbeefcafe`,
 			unrecognizedXMLErrorText, []string{"deadbeefcafe"}},
