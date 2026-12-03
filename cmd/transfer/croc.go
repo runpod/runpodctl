@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -53,6 +54,26 @@ var (
 
 func init() {
 	log.SetLevel("warn")
+}
+
+// debugLevelOn records whether a client turned croc's process-wide log level
+// to debug.
+var debugLevelOn atomic.Bool
+
+// setDebugLevel writes the process-wide log level only when a client's Debug
+// option differs from the current mode: debug turns it on, and the next
+// client without debug sets it back to warn. Clients that keep the same mode
+// never write it, because a write races with every other client or relay
+// logging in the process.
+func setDebugLevel(debug bool) {
+	if debugLevelOn.Swap(debug) == debug {
+		return
+	}
+	if debug {
+		log.SetLevel("debug")
+	} else {
+		log.SetLevel("warn")
+	}
 }
 
 // Options specifies user specific options
@@ -210,16 +231,12 @@ func New(ops Options) (c *Client, err error) {
 	c.FilesHasFinished = make(map[int]struct{})
 	c.Options = ops
 
-	if c.Options.Debug {
-		log.SetLevel("debug")
-	} else {
-		log.SetLevel("warn")
-	}
-
 	if len(c.Options.SharedSecret) < 6 {
 		err = fmt.Errorf("code is too short")
 		return
 	}
+
+	setDebugLevel(c.Options.Debug)
 
 	c.conn = make([]*comm.Comm, 16)
 

@@ -9,10 +9,9 @@
 # linters.
 #
 # Returns `gated` (the flake's `checks`) and `ungated` (built on demand, never
-# by `nix flake check`). The only ungated check is the race detector:
-# cmd/transfer's tests race inside upstream croc's global logger
-# (`tcp.Run` calls `logger.SetLevel` while `tcp.PingServer` reads it), so it is
-# gated once that's fixed (design §7).
+# by `nix flake check`, for a check that is known to fail). None is ungated
+# today; the race detector was, until cmd/transfer's tests stopped racing on
+# croc's global logger (design §7).
 #
 {
   pkgs,
@@ -81,18 +80,18 @@ let
         echo "fuzz-seeds: $found target(s)"
       '';
     };
-  };
-
-  # Each row names why it is not gated; the integration test reads it
-  # (passthru.ungatedReason) and expects the failure until it is fixed.
-  ungatedGoChecks = {
+  }
+  // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
     go-test-race = {
-      ungatedReason = "cmd/transfer's tests race inside upstream croc's global logger";
       cgo = true;
       runtimeInputs = testRuntime;
       script = "go test -race -count=1 ./...";
     };
   };
+
+  # Each row names why it is not gated (ungatedReason); the integration test
+  # reads it (passthru.ungatedReason) and expects the failure until it is fixed.
+  ungatedGoChecks = { };
 
   bin = lib.getExe runpodctl;
 

@@ -250,8 +250,8 @@ Rules for the golangci-lint configs (the same ones xtcp2 follows):
 
 ### Race detector
 
-- `go-test-race` (`CGO_ENABLED=1`, `gcc`, `-race`, linux only) is defined but **not gated** yet. `cmd/transfer`'s tests currently race inside upstream croc's global logger (`tcp.Run` calls `logger.SetLevel` while `tcp.PingServer` reads it).
-- Once that's fixed, the check is gated, and `ci.yml` can add `-race` too.
+- `go-test-race` (`CGO_ENABLED=1`, `gcc`, `-race`, linux only) is gated, and `ci.yml` runs `-race` too.
+- It was ungated until `cmd/transfer`'s tests stopped racing on croc's global logger: they ran croc's relays in-process (`tcp.Run` calls `logger.SetLevel`), and every client's `New` set the level too.
 
 **Not a check: `go mod tidy -diff`.** Tidy resolves test dependencies of dependencies, which the proxyVendor cache doesn't hold, so it can't run offline. It's the dev helper `check-tidy`.
 
@@ -315,7 +315,7 @@ A new workflow, `.github/workflows/nix.yml`. `ci.yml` is not changed.
 **Making it blocking.** The workflow becomes a required check once all of these hold:
 
 - the lint baseline is zero,
-- `go-test-race` is gated,
+- `go-test-race` is gated (done),
 - `vendorHash` updates are automated (for example, a bot pushing the new hash to Dependabot PRs).
 
 ---
