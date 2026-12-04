@@ -373,3 +373,26 @@ API race tests
 ok  	github.com/runpod/runpodctl/internal/api	13.310s
 
 Build and go vet ./... both completed with exit 0 and no output.
+
+Live API lifecycle check
+========================
+before: disposable registry create and get passed
+before: delete existing disposable registry exit=0
+before: read after delete confirms not_found
+after: disposable registry create and get passed
+after: delete existing disposable registry exit=0
+after: read after delete confirms not_found
+Both disposable registry records were deleted. No pods, endpoints, or paid storage were created.
+
+Live API absent-ID check
+========================
+live registry list: exit=0; JSON valid=True
+live registry get random test ID: exit=1; code=not_found
+live registry delete confirmed-absent test ID (before): exit=1; code=bad_request
+Unexpected live error status: 400
+live registry delete confirmed-absent test ID (after): exit=1; code=bad_request
+Unexpected live error status: 400
+No resources were created. No existing resource was deleted. Fault injection used only the local HTTP test server.
+
+The live API returns 400 for the random absent registry ID on DELETE in both builds.
+The first-attempt 404 contract and transient failures are proved by the local server tests.
