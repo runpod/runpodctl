@@ -594,3 +594,200 @@ func TestGetModelRepoStorageUsageSurfacesGraphQLErrors(t *testing.T) {
 		t.Fatalf("expected error to surface, got %v", err)
 	}
 }
+
+// the batch response carries presigned part URLs; the error paths that echo it
+// (count mismatch, success=false without a message) must not print their signatures.
+func TestCreateModelRepoUploadBatchErrorEchoRedactsPresignedURLs(t *testing.T) {
+	const signed = "https://bucket.s3.amazonaws.com/key?partNumber=1&X-Amz-Credential=AKIAEXAMPLE&X-Amz-Signature=deadbeef0123456789"
+
+	cases := map[string]map[string]any{
+		"upload count mismatch": {
+			"success": true,
+			"uploads": []any{map[string]any{"parts": []any{map[string]any{"partNumber": 1, "url": signed}}}},
+		},
+		"failure without message": {
+			"success": false,
+			"uploads": []any{map[string]any{"parts": []any{map[string]any{"partNumber": 1, "url": signed}}}},
+		},
+	}
+	for name, batch := range cases {
+		t.Run(name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			t.Setenv("RUNPOD_API_KEY", "test-key")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if err := json.NewEncoder(w).Encode(map[string]any{
+					"data": map[string]any{"createModelRepoUploadBatch": batch},
+				}); err != nil {
+					t.Errorf("encode response: %v", err)
+				}
+			}))
+			defer server.Close()
+			t.Setenv("RUNPOD_GRAPHQL_URL", server.URL)
+
+			_, err := CreateModelRepoUploadBatch(&CreateModelRepoUploadBatchInput{
+				Owner: "user-id",
+				Name:  "test-model",
+				Files: []ModelRepoUploadBatchFileInput{{FileName: "a.bin", FileSizeBytes: "1"}, {FileName: "b.bin", FileSizeBytes: "2"}},
+			})
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if strings.Contains(err.Error(), "deadbeef") || strings.Contains(err.Error(), "AKIAEXAMPLE") {
+				t.Fatalf("error leaks the presigned signature: %v", err)
+			}
+			if !strings.Contains(err.Error(), "https://bucket.s3.amazonaws.com/key") {
+				t.Fatalf("host/path should stay for diagnosis: %v", err)
+			}
+		})
+	}
+}
+
+// server-provided messages (top-level GraphQL errors and per-mutation
+// result.message) are echoed verbatim to the user, so a presigned URL inside
+// them must be redacted too.
+func TestCreateModelRepoUploadBatchServerMessagesRedactPresignedURLs(t *testing.T) {
+	const signed = "https://bucket.s3.amazonaws.com/key?X-Amz-Credential=AKIAEXAMPLE&X-Amz-Signature=deadbeef0123456789"
+
+	cases := map[string]map[string]any{
+		"graphql error message": {
+			"errors": []any{map[string]any{"message": "upload to " + signed + " was rejected"}},
+		},
+		"result message": {
+			"data": map[string]any{"createModelRepoUploadBatch": map[string]any{
+				"success": false,
+				"message": "cannot sign " + signed,
+			}},
+		},
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			t.Setenv("RUNPOD_API_KEY", "test-key")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if err := json.NewEncoder(w).Encode(body); err != nil {
+					t.Errorf("encode response: %v", err)
+				}
+			}))
+			defer server.Close()
+			t.Setenv("RUNPOD_GRAPHQL_URL", server.URL)
+
+			_, err := CreateModelRepoUploadBatch(&CreateModelRepoUploadBatchInput{
+				Owner: "user-id",
+				Name:  "test-model",
+				Files: []ModelRepoUploadBatchFileInput{{FileName: "a.bin", FileSizeBytes: "1"}},
+			})
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if strings.Contains(err.Error(), "deadbeef") || strings.Contains(err.Error(), "AKIAEXAMPLE") {
+				t.Fatalf("server message leaks the presigned signature: %v", err)
+			}
+			if !strings.Contains(err.Error(), "https://bucket.s3.amazonaws.com/key") {
+				t.Fatalf("host/path should stay for diagnosis: %v", err)
+			}
+		})
+	}
+}
+
+// a finalize failure for every alias must still produce a bounded error: each
+// message is excerpted individually and the joined list is bounded again, so
+// 64 sessions failing with 2 KiB messages do not print 128 KiB.
+func TestCompleteModelRepoUploadBatchJoinedFailuresStayBounded(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	t.Setenv("RUNPOD_API_KEY", "test-key")
+
+	const sessions = 64
+	sessionIDs := make([]string, sessions)
+	errs := make([]any, sessions)
+	for i := range sessionIDs {
+		sessionIDs[i] = fmt.Sprintf("session-%d", i)
+		errs[i] = map[string]any{
+			"message": fmt.Sprintf("alias %d failed: %s", i, strings.Repeat("x", 2048)),
+			"path":    []any{fmt.Sprintf("c%d", i)},
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if err := json.NewEncoder(w).Encode(map[string]any{"errors": errs}); err != nil {
+			t.Errorf("encode response: %v", err)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("RUNPOD_GRAPHQL_URL", server.URL)
+
+	_, err := CompleteModelRepoUploadBatch(sessionIDs)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if !strings.Contains(err.Error(), "failed to finalize") {
+		t.Fatalf("expected the alias-resolved failure shape, got %.200q", err.Error())
+	}
+	if len(err.Error()) > excerptLimit {
+		t.Fatalf("the joined failures are not bounded: %d bytes, want at most %d", len(err.Error()), excerptLimit)
+	}
+}
+
+// an invalid partSizeBytes is server-supplied text, not a number: the error
+// must show only a bounded redacted excerpt, and nothing in the chain may
+// retain the raw value (the strconv.NumError used to).
+func TestModelRepoUploadMalformedPartSizeBytesIsBoundedAndRedacted(t *testing.T) {
+	const marker = "X-Amz-Signature=deadbeef0123456789"
+	// the signature value starts before the excerpt cut and runs past it, so the
+	// test only passes if the value is redacted before truncation: truncation
+	// alone would leave a recognizable prefix ("deadbeef") inside the excerpt.
+	pad := strings.Repeat("y", errorBodyExcerptBytes-len("X-Amz-Signature=")-8)
+	payload := []byte(`{"partSizeBytes":"` + pad + marker + strings.Repeat("y", 9000) + `"}`)
+	// the padded placement must actually cross the cut: a value placed past it
+	// is dropped by truncation alone and the test stops proving redaction ran.
+	valueStart := len(pad) + len("X-Amz-Signature=")
+	if valueStart >= errorBodyExcerptBytes || valueStart+len("deadbeef0123456789") <= errorBodyExcerptBytes {
+		t.Fatalf("test premise: the signature value [%d,%d) must cross the excerpt cut at %d", valueStart, valueStart+len("deadbeef0123456789"), errorBodyExcerptBytes)
+	}
+
+	var upload ModelRepoUpload
+	err := upload.UnmarshalJSON(payload)
+	if err == nil {
+		t.Fatal("expected an invalid partSizeBytes error")
+	}
+	if !strings.Contains(err.Error(), "invalid partSizeBytes value") {
+		t.Fatalf("expected the invalid-value error, got %.200q", err.Error())
+	}
+	if len(err.Error()) > errorBodyExcerptBytes+256 {
+		t.Fatalf("error is %d bytes; expected the excerpt bound, got %.200q...", len(err.Error()), err.Error())
+	}
+	if strings.Contains(err.Error(), "deadbeef") || strings.Contains(err.Error(), strings.Repeat("y", 9000)) {
+		t.Fatalf("error retains the raw server value: %.200q...", err.Error())
+	}
+}
+
+// the numeric branch is server-supplied too: a huge integer literal makes the
+// raw json error quote all of it, so the message must be a bounded redacted
+// excerpt and must not retain the raw number.
+func TestModelRepoUploadMalformedNumericPartSizeBytesIsBounded(t *testing.T) {
+	digits := strings.Repeat("9", 10000)
+	payload := []byte(`{"partSizeBytes":` + digits + `}`)
+
+	var upload ModelRepoUpload
+	err := upload.UnmarshalJSON(payload)
+	if err == nil {
+		t.Fatal("expected an invalid partSizeBytes error")
+	}
+	if !strings.Contains(err.Error(), "invalid partSizeBytes value") {
+		t.Fatalf("expected the invalid-value error, got %.200q", err.Error())
+	}
+	if len(err.Error()) > errorBodyExcerptBytes+256 {
+		t.Fatalf("error is %d bytes; expected the excerpt bound, got %.200q...", len(err.Error()), err.Error())
+	}
+	if strings.Contains(err.Error(), digits) {
+		t.Fatalf("error retains the raw server value: %.200q...", err.Error())
+	}
+}
+
+func TestModelRepoGraphQLErrorRedactsMessage(t *testing.T) {
+	err := modelRepoGraphQLError(&GraphQLError{Message: "failed https://h.example/k?X-Amz-Signature=deadbeef0123456789"})
+	if strings.Contains(err.Error(), "deadbeef") {
+		t.Fatalf("leaks signature: %v", err)
+	}
+}
