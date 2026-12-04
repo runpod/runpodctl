@@ -188,6 +188,16 @@ func (c *Client) send(ctx context.Context, method, u string, jsonBody []byte) (*
 
 // requestV2 is request against the rest v2 api.
 func (c *Client) requestV2(method, endpoint string, params url.Values, body interface{}) ([]byte, error) {
+	u, err := c.v2URL(endpoint, params)
+	if err != nil {
+		return nil, err
+	}
+	return c.requestURL(method, u, body)
+}
+
+// v2URL builds the absolute rest v2 url for endpoint, refusing ids that would
+// change which resource the request addresses.
+func (c *Client) v2URL(endpoint string, params url.Values) (string, error) {
 	// an empty id leaves an empty path segment ("/registries/"), which v2
 	// redirects to the collection: a get would print an empty object and a
 	// delete would report success without deleting anything. an id of "." or
@@ -198,25 +208,35 @@ func (c *Client) requestV2(method, endpoint string, params url.Values, body inte
 	for _, seg := range segs {
 		decoded, err := url.PathUnescape(seg)
 		if err != nil {
-			return nil, clierr.Usagef("invalid resource id %q", seg)
+			return "", clierr.Usagef("invalid resource id %q", seg)
 		}
 		switch {
 		case decoded == "":
-			return nil, clierr.Usagef("a resource id is required")
+			return "", clierr.Usagef("a resource id is required")
 		case strings.Contains(decoded, "/") || decoded == "." || decoded == "..":
-			return nil, clierr.Usagef("invalid resource id %q", decoded)
+			return "", clierr.Usagef("invalid resource id %q", decoded)
 		}
 	}
 	u := strings.TrimRight(c.baseURL, "/") + endpoint
 	if len(params) > 0 {
 		u += "?" + params.Encode()
 	}
-	return c.requestURL(method, u, body)
+	return u, nil
 }
 
 // GetV2 makes a GET request against the rest v2 api
 func (c *Client) GetV2(endpoint string, params url.Values) ([]byte, error) {
 	return c.requestV2(http.MethodGet, endpoint, params, nil)
+}
+
+// GetV2Context is GetV2 bound to ctx, for reads a caller must be able to
+// abandon (a poll that ctrl-c has to stop). the client timeout still applies.
+func (c *Client) GetV2Context(ctx context.Context, endpoint string, params url.Values) ([]byte, error) {
+	u, err := c.v2URL(endpoint, params)
+	if err != nil {
+		return nil, err
+	}
+	return c.requestURLContext(ctx, http.MethodGet, u, nil)
 }
 
 // PostV2 makes a POST request against the rest v2 api
