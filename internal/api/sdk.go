@@ -123,6 +123,11 @@ func redirectTarget(location string) string {
 	if err != nil {
 		return "(unparseable location)"
 	}
+	// Opaque URLs do not separate credentials from the rest of the target.
+	// Never echo their contents (e.g. https:user:password@host or data:...).
+	if u.Opaque != "" {
+		return "(redacted location)"
+	}
 	u.User, u.RawQuery, u.Fragment = nil, "", ""
 	out := u.String()
 	if len(out) > maxLen {
