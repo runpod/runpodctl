@@ -1,0 +1,375 @@
+PR 410: redirect redaction and DELETE retry regression proof
+Date: 2026-12-04
+Before: e5388bfa8d85028c9f549a0e2bf1fb7f90a38bcc
+After: 2e1cb86 (includes redirect fix 1a068c8)
+
+The unit tests were added before the fixes. The same assertions ran after the fixes.
+All credentials in local test output are synthetic test values.
+Fault responses came only from local HTTP test servers, never production.
+
+Commands:
+  go test -count=1 -v ./internal/api -run 'TestSDK(RedirectOpaque|DeleteRetry|GetRetry)'
+  go test -count=1 ./...
+  go test -race -count=1 ./internal/api
+  go vet ./...
+  go build -o /tmp/runpodctl-pr410-after .
+
+CLI proof uses both binaries against a local HTTP server:
+  registry delete test-registry
+The server returns either an opaque redirect, 503 then 404, or an immediate 404.
+RUNPOD_API_URL points to localhost. RUNPOD_API_KEY is a synthetic test key.
+The current regression tests exercise these responses through the actual SDK.
+
+
+CLI before/after output
+=======================
+opaque-redirect before: requests=1 exit=1
+stdout=
+stderr={"error":"failed to delete registry auth: api redirected (status 302) to \"https:user:pw@example.com/token\"; redirects are not followed","code":"api_error","status":302}
+
+opaque-redirect after: requests=1 exit=1
+stdout=
+stderr={"error":"failed to delete registry auth: api redirected (status 302) to \"(redacted location)\"; redirects are not followed","code":"api_error","status":302}
+
+delete-503-then-404 before: requests=2 exit=1
+stdout=
+stderr={"error":"failed to delete registry auth: api request failed with status 404","code":"not_found","status":404}
+
+delete-503-then-404 after: requests=2 exit=0
+stdout={
+  "deleted": true,
+  "id": "test-registry"
+}
+stderr=
+
+first-delete-404 before: requests=1 exit=1
+stdout=
+stderr={"error":"failed to delete registry auth: api request failed with status 404","code":"not_found","status":404}
+
+first-delete-404 after: requests=1 exit=1
+stdout=
+stderr={"error":"failed to delete registry auth: api request failed with status 404","code":"not_found","status":404}
+
+Unit tests before fixes (expected failures)
+===========================================
+=== RUN   TestSDKRedirectOpaqueLocationDoesNotLeak
+=== RUN   TestSDKRedirectOpaqueLocationDoesNotLeak/https
+    sdk_test.go:271: redirect error: api redirected (status 302) to "https:user:pw@example.com/token"; redirects are not followed
+    sdk_test.go:277: opaque redirect credentials leaked
+=== RUN   TestSDKRedirectOpaqueLocationDoesNotLeak/mailto
+    sdk_test.go:271: redirect error: api redirected (status 302) to "mailto:user:pw@example.com"; redirects are not followed
+    sdk_test.go:277: opaque redirect credentials leaked
+=== RUN   TestSDKRedirectOpaqueLocationDoesNotLeak/data
+    sdk_test.go:271: redirect error: api redirected (status 302) to "data:text/plain,secret-token"; redirects are not followed
+    sdk_test.go:277: opaque redirect credentials leaked
+--- FAIL: TestSDKRedirectOpaqueLocationDoesNotLeak (0.00s)
+    --- FAIL: TestSDKRedirectOpaqueLocationDoesNotLeak/https (0.00s)
+    --- FAIL: TestSDKRedirectOpaqueLocationDoesNotLeak/mailto (0.00s)
+    --- FAIL: TestSDKRedirectOpaqueLocationDoesNotLeak/data (0.00s)
+=== RUN   TestSDKDeleteRetryConfirmsAbsence
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/volume/first_500
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/volume/first_502
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/volume/first_503
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/volume/first_504
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/volume/first_429
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/volume/first_0
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/pod/first_500
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/pod/first_502
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/pod/first_503
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/pod/first_504
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/pod/first_429
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/pod/first_0
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/endpoint/first_500
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/endpoint/first_502
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/endpoint/first_503
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/endpoint/first_504
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/endpoint/first_429
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/endpoint/first_0
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/template/first_500
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/template/first_502
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/template/first_503
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/template/first_504
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/template/first_429
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/template/first_0
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/registry/first_500
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/registry/first_502
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/registry/first_503
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/registry/first_504
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/registry/first_429
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/registry/first_0
+    sdk_test.go:320: attempts=2, final HTTP=404, delete error=not found
+    sdk_test.go:322: confirmed absence after retry must succeed; attempts=2 error=not found
+--- FAIL: TestSDKDeleteRetryConfirmsAbsence (3.43s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/volume/first_500 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/volume/first_502 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/volume/first_503 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/volume/first_504 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/volume/first_429 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/volume/first_0 (0.51s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/pod/first_500 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/pod/first_502 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/pod/first_503 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/pod/first_504 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/pod/first_429 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/pod/first_0 (0.98s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/endpoint/first_500 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/endpoint/first_502 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/endpoint/first_503 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/endpoint/first_504 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/endpoint/first_429 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/endpoint/first_0 (0.67s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/template/first_500 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/template/first_502 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/template/first_503 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/template/first_504 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/template/first_429 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/template/first_0 (0.70s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/registry/first_500 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/registry/first_502 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/registry/first_503 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/registry/first_504 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/registry/first_429 (0.00s)
+    --- FAIL: TestSDKDeleteRetryConfirmsAbsence/registry/first_0 (0.55s)
+=== RUN   TestSDKDeleteRetryPreservesOtherErrors
+=== RUN   TestSDKDeleteRetryPreservesOtherErrors/401
+    sdk_test.go:354: attempts=2, final HTTP=401, error preserved
+=== RUN   TestSDKDeleteRetryPreservesOtherErrors/403
+    sdk_test.go:354: attempts=2, final HTTP=403, error preserved
+=== RUN   TestSDKDeleteRetryPreservesOtherErrors/500
+    sdk_test.go:354: attempts=4, final HTTP=500, error preserved
+--- PASS: TestSDKDeleteRetryPreservesOtherErrors (0.00s)
+    --- PASS: TestSDKDeleteRetryPreservesOtherErrors/401 (0.00s)
+    --- PASS: TestSDKDeleteRetryPreservesOtherErrors/403 (0.00s)
+    --- PASS: TestSDKDeleteRetryPreservesOtherErrors/500 (0.00s)
+=== RUN   TestSDKGetRetryStillReportsNotFound
+--- PASS: TestSDKGetRetryStillReportsNotFound (0.00s)
+FAIL
+FAIL	github.com/runpod/runpodctl/internal/api	3.800s
+FAIL
+
+Unit tests after fixes
+======================
+=== RUN   TestSDKDeleteRetryConfirmsAbsence
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/volume/first_500
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/volume/first_502
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/volume/first_503
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/volume/first_504
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/volume/first_429
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/volume/first_0
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/pod/first_500
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/pod/first_502
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/pod/first_503
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/pod/first_504
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/pod/first_429
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/pod/first_0
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/endpoint/first_500
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/endpoint/first_502
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/endpoint/first_503
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/endpoint/first_504
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/endpoint/first_429
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/endpoint/first_0
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/template/first_500
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/template/first_502
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/template/first_503
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/template/first_504
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/template/first_429
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/template/first_0
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/registry/first_500
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/registry/first_502
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/registry/first_503
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/registry/first_504
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/registry/first_429
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+=== RUN   TestSDKDeleteRetryConfirmsAbsence/registry/first_0
+    sdk_delete_retry_test.go:50: attempts=2, final HTTP=404, delete error=<nil>
+--- PASS: TestSDKDeleteRetryConfirmsAbsence (3.60s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/volume/first_500 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/volume/first_502 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/volume/first_503 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/volume/first_504 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/volume/first_429 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/volume/first_0 (0.52s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/pod/first_500 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/pod/first_502 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/pod/first_503 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/pod/first_504 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/pod/first_429 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/pod/first_0 (0.59s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/endpoint/first_500 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/endpoint/first_502 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/endpoint/first_503 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/endpoint/first_504 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/endpoint/first_429 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/endpoint/first_0 (0.72s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/template/first_500 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/template/first_502 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/template/first_503 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/template/first_504 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/template/first_429 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/template/first_0 (0.83s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/registry/first_500 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/registry/first_502 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/registry/first_503 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/registry/first_504 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/registry/first_429 (0.00s)
+    --- PASS: TestSDKDeleteRetryConfirmsAbsence/registry/first_0 (0.91s)
+=== RUN   TestSDKDeleteRetryPreservesOtherErrors
+=== RUN   TestSDKDeleteRetryPreservesOtherErrors/401
+    sdk_delete_retry_test.go:84: attempts=2, final HTTP=401, error preserved
+=== RUN   TestSDKDeleteRetryPreservesOtherErrors/403
+    sdk_delete_retry_test.go:84: attempts=2, final HTTP=403, error preserved
+=== RUN   TestSDKDeleteRetryPreservesOtherErrors/500
+    sdk_delete_retry_test.go:84: attempts=4, final HTTP=500, error preserved
+--- PASS: TestSDKDeleteRetryPreservesOtherErrors (0.00s)
+    --- PASS: TestSDKDeleteRetryPreservesOtherErrors/401 (0.00s)
+    --- PASS: TestSDKDeleteRetryPreservesOtherErrors/403 (0.00s)
+    --- PASS: TestSDKDeleteRetryPreservesOtherErrors/500 (0.00s)
+=== RUN   TestSDKGetRetryStillReportsNotFound
+--- PASS: TestSDKGetRetryStillReportsNotFound (0.00s)
+=== RUN   TestSDKRedirectOpaqueLocationDoesNotLeak
+=== RUN   TestSDKRedirectOpaqueLocationDoesNotLeak/https
+    sdk_redirect_test.go:24: redirect error: api redirected (status 302) to "(redacted location)"; redirects are not followed
+=== RUN   TestSDKRedirectOpaqueLocationDoesNotLeak/mailto
+    sdk_redirect_test.go:24: redirect error: api redirected (status 302) to "(redacted location)"; redirects are not followed
+=== RUN   TestSDKRedirectOpaqueLocationDoesNotLeak/data
+    sdk_redirect_test.go:24: redirect error: api redirected (status 302) to "(redacted location)"; redirects are not followed
+--- PASS: TestSDKRedirectOpaqueLocationDoesNotLeak (0.00s)
+    --- PASS: TestSDKRedirectOpaqueLocationDoesNotLeak/https (0.00s)
+    --- PASS: TestSDKRedirectOpaqueLocationDoesNotLeak/mailto (0.00s)
+    --- PASS: TestSDKRedirectOpaqueLocationDoesNotLeak/data (0.00s)
+PASS
+ok  	github.com/runpod/runpodctl/internal/api	4.035s
+
+Full test suite
+===============
+?   	github.com/runpod/runpodctl	[no test files]
+ok  	github.com/runpod/runpodctl/api	0.530s
+ok  	github.com/runpod/runpodctl/cmd	1.408s
+?   	github.com/runpod/runpodctl/cmd/billing	[no test files]
+?   	github.com/runpod/runpodctl/cmd/cloud	[no test files]
+?   	github.com/runpod/runpodctl/cmd/config	[no test files]
+?   	github.com/runpod/runpodctl/cmd/croc	[no test files]
+?   	github.com/runpod/runpodctl/cmd/datacenter	[no test files]
+ok  	github.com/runpod/runpodctl/cmd/doctor	0.603s
+ok  	github.com/runpod/runpodctl/cmd/exec	0.465s
+?   	github.com/runpod/runpodctl/cmd/gpu	[no test files]
+ok  	github.com/runpod/runpodctl/cmd/hub	0.459s
+?   	github.com/runpod/runpodctl/cmd/legacy	[no test files]
+ok  	github.com/runpod/runpodctl/cmd/model	4.392s
+ok  	github.com/runpod/runpodctl/cmd/pod	0.497s
+ok  	github.com/runpod/runpodctl/cmd/pods	0.409s
+ok  	github.com/runpod/runpodctl/cmd/registry	0.448s
+ok  	github.com/runpod/runpodctl/cmd/serverless	1.223s
+?   	github.com/runpod/runpodctl/cmd/ssh	[no test files]
+ok  	github.com/runpod/runpodctl/cmd/template	0.400s
+ok  	github.com/runpod/runpodctl/cmd/transfer	6.314s
+?   	github.com/runpod/runpodctl/cmd/user	[no test files]
+ok  	github.com/runpod/runpodctl/cmd/volume	0.381s
+?   	github.com/runpod/runpodctl/docs	[no test files]
+?   	github.com/runpod/runpodctl/format	[no test files]
+ok  	github.com/runpod/runpodctl/internal/agent	0.208s
+ok  	github.com/runpod/runpodctl/internal/api	12.697s
+ok  	github.com/runpod/runpodctl/internal/clierr	0.516s
+ok  	github.com/runpod/runpodctl/internal/configenv	0.547s
+ok  	github.com/runpod/runpodctl/internal/duration	0.523s
+ok  	github.com/runpod/runpodctl/internal/logstream	0.945s
+ok  	github.com/runpod/runpodctl/internal/namefold	0.503s
+ok  	github.com/runpod/runpodctl/internal/nvtransfer	5.835s
+ok  	github.com/runpod/runpodctl/internal/output	0.290s
+ok  	github.com/runpod/runpodctl/internal/podssh	0.771s
+ok  	github.com/runpod/runpodctl/internal/podstate	0.100s
+ok  	github.com/runpod/runpodctl/internal/sshconnect	0.230s
+ok  	github.com/runpod/runpodctl/internal/waitfor	0.298s
+ok  	github.com/runpod/runpodctl/tools/staticreport	0.195s
+
+API race tests
+==============
+ok  	github.com/runpod/runpodctl/internal/api	13.310s
+
+Build and go vet ./... both completed with exit 0 and no output.
