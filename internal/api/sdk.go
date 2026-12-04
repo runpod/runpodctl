@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	runpod "github.com/runpod/go-sdk/v2"
@@ -23,8 +24,8 @@ import (
 // BREAKING: rest v2 calls retry the way the SDK does: up to 4 attempts, PUT
 // and DELETE retried like GET on a 429, 500, 502, 503, 504 or network error
 // (POST and PATCH still never are), and Retry-After honored up to 60s or just
-// under the timeout. A delete that succeeded but answered 5xx reports
-// not_found on the retry.
+// under the timeout. A 404 after a DELETE retry confirms the resource is
+// absent and succeeds; a first-attempt 404 remains not_found.
 //
 // BREAKING: a rest api url the SDK rejects (not an absolute http or https url,
 // or ending in another api version such as a REST v1 url) fails with the SDK's
@@ -37,7 +38,34 @@ func newSDK(baseURL, apiKey, userAgent string, timeout time.Duration) (*runpod.C
 		runpod.WithBaseURL(baseURL),
 		runpod.WithTimeout(timeout),
 		runpod.WithNoRedirect(),
+		runpod.WithTransport(sdkAttemptTransport{base: http.DefaultTransport}),
 	)
+}
+
+// sdkAttemptTransport observes actual attempts below the SDK retry layer.
+// State belongs to one sdkSendContext call, never to the shared SDK client.
+// The SDK still owns retries, rate-limit waits, timeouts and redirects.
+type sdkAttemptTransport struct {
+	base http.RoundTripper
+}
+
+type sdkAttemptKey struct{}
+
+type sdkAttempts struct {
+	deletes atomic.Int32
+}
+
+func (t sdkAttemptTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if attempts, ok := req.Context().Value(sdkAttemptKey{}).(*sdkAttempts); ok && req.Method == http.MethodDelete {
+		attempts.deletes.Add(1)
+	}
+	return t.base.RoundTrip(req)
+}
+
+func (t sdkAttemptTransport) CloseIdleConnections() {
+	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
 }
 
 // sdkRequest makes one generated-client call.
@@ -71,11 +99,19 @@ func (c *Client) sdkSend(call sdkRequest) ([]byte, error) {
 
 // sdkSendContext is sdkSend under the caller's context.
 func sdkSendContext(ctx context.Context, sdk *runpod.Client, call sdkRequest) ([]byte, error) {
+	attempts := &sdkAttempts{}
+	ctx = context.WithValue(ctx, sdkAttemptKey{}, attempts)
 	resp, err := call(ctx, sdk)
 	if err != nil {
 		return nil, fmt.Errorf("request failed: %w", err)
 	}
 	defer resp.Body.Close()
+	// A failed response can follow an applied DELETE. A retry that returns 404
+	// confirms the requested state (absence), not which attempt removed it.
+	// Do not hide a first-attempt 404, a failed read, or an authorization error.
+	if resp.StatusCode == http.StatusNotFound && attempts.deletes.Load() > 1 {
+		return nil, nil
+	}
 	body, err := readBoundedBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
