@@ -29,7 +29,7 @@ const v2PodListBody = `{"pods":[
 	"pagination":{"hasNextPage":false,"nextCursor":null}}`
 
 func TestListPods(t *testing.T) {
-	server := v2PodServer(t, map[string]string{"/pods": v2PodListBody})
+	server := v2PodServer(t, map[string]string{"/v2/pods": v2PodListBody})
 	defer server.Close()
 
 	pods, err := newV2TestClient(t, server).ListPods(nil)
@@ -63,7 +63,7 @@ func TestListPods_WithOptions(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			server := v2PodServer(t, map[string]string{"/pods": v2PodListBody})
+			server := v2PodServer(t, map[string]string{"/v2/pods": v2PodListBody})
 			defer server.Close()
 
 			pods, err := newV2TestClient(t, server).ListPods(&tt.opts)
@@ -83,7 +83,7 @@ func TestListPods_WithOptions(t *testing.T) {
 
 func TestGetPod(t *testing.T) {
 	server := v2PodServer(t, map[string]string{
-		"/pods/pod-123": `{"id":"pod-123","name":"my-pod","status":"STARTING","createdAt":"2026-10-02T05:28:38.366Z",
+		"/v2/pods/pod-123": `{"id":"pod-123","name":"my-pod","status":"STARTING","createdAt":"2026-10-02T05:28:38.366Z",
 			"image":"img:1","gpu":{"id":"NVIDIA A40","count":2,"vcpuCount":16,"memory":100},"disk":20,
 			"mounts":{"persistent":{"size":30,"path":"/workspace"}},"ports":["22/tcp"],"cmd":["sleep"],"entrypoint":["bash"],
 			"cost":0.8,"env":{"A":"1"},"dataCenterId":"EU-RO-1","cloud":"SECURE","runtime":null}`,
@@ -114,8 +114,8 @@ func TestGetPod(t *testing.T) {
 
 func TestGetPod_IncludeNetworkVolumeSurvivesToOutput(t *testing.T) {
 	server := v2PodServer(t, map[string]string{
-		"/pods/pod-123":            `{"id":"pod-123","status":"RUNNING","mounts":{"network":[{"volumeId":"vol-123","path":"/data"}]}}`,
-		"/network-volumes/vol-123": `{"id":"vol-123","name":"my-volume","dataCenter":"US-TX-1","size":10}`,
+		"/v2/pods/pod-123":            `{"id":"pod-123","status":"RUNNING","mounts":{"network":[{"volumeId":"vol-123","path":"/data"}]}}`,
+		"/v2/network-volumes/vol-123": `{"id":"vol-123","name":"my-volume","dataCenter":"US-TX-1","size":10}`,
 	})
 	defer server.Close()
 
@@ -137,7 +137,7 @@ func TestGetPod_IncludeNetworkVolumeSurvivesToOutput(t *testing.T) {
 }
 
 func TestGetPod_OmitsNetworkVolumeWhenAbsent(t *testing.T) {
-	server := v2PodServer(t, map[string]string{"/pods/pod-123": `{"id":"pod-123","status":"RUNNING","mounts":{}}`})
+	server := v2PodServer(t, map[string]string{"/v2/pods/pod-123": `{"id":"pod-123","status":"RUNNING","mounts":{}}`})
 	defer server.Close()
 
 	pod, err := newV2TestClient(t, server).GetPod("pod-123", true, true)
@@ -180,7 +180,7 @@ func TestPodActions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
-				case r.Method == http.MethodPost && r.URL.Path == "/pods/pod-1/action":
+				case r.Method == http.MethodPost && r.URL.Path == "/v2/pods/pod-1/action":
 					var body map[string]string
 					_ = json.NewDecoder(r.Body).Decode(&body)
 					if body["action"] != tt.action {
@@ -191,7 +191,7 @@ func TestPodActions(t *testing.T) {
 						return
 					}
 					_, _ = io.WriteString(w, tt.body)
-				case r.Method == http.MethodGet && r.URL.Path == "/pods/pod-1":
+				case r.Method == http.MethodGet && r.URL.Path == "/v2/pods/pod-1":
 					_, _ = io.WriteString(w, `{"id":"pod-1","status":"RUNNING"}`)
 				default:
 					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
@@ -234,7 +234,8 @@ func TestUpdatePodCompletesVolumeFromCurrentMount(t *testing.T) {
 				case http.MethodPatch:
 					var body map[string]json.RawMessage
 					_ = json.NewDecoder(r.Body).Decode(&body)
-					if got := string(body["mounts"]); got != tt.wantMounts {
+					// key order is not behaviour; compare the values
+					if got := string(body["mounts"]); !jsonEqual(got, tt.wantMounts) {
 						t.Errorf("mounts = %s, want %s", got, tt.wantMounts)
 					}
 					_, _ = io.WriteString(w, `{"id":"p","status":"RUNNING"}`)
@@ -251,8 +252,8 @@ func TestUpdatePodCompletesVolumeFromCurrentMount(t *testing.T) {
 
 func TestDeletePod(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodDelete || r.URL.Path != "/pods/pod-123" {
-			t.Errorf("expected DELETE /pods/pod-123, got %s %s", r.Method, r.URL.Path)
+		if r.Method != http.MethodDelete || r.URL.Path != "/v2/pods/pod-123" {
+			t.Errorf("expected DELETE /v2/pods/pod-123, got %s %s", r.Method, r.URL.Path)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -299,7 +300,7 @@ func TestLegacyRuntimePortIsPublic(t *testing.T) {
 		"private address": {`{"ip":"100.65.17.95","private":22,"public":60476,"type":"tcp"}`, false},
 	}
 	for name, tc := range cases {
-		pod, err := parseV2Pod([]byte(`{"id":"p","status":"RUNNING","runtime":{"uptime":5,"ports":[` + tc.port + `]}}`))
+		pod, err := parseSDKPod([]byte(`{"id":"p","status":"RUNNING","runtime":{"uptime":5,"ports":[` + tc.port + `]}}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -307,4 +308,12 @@ func TestLegacyRuntimePortIsPublic(t *testing.T) {
 			t.Errorf("%s: public = %v, want %v", name, got, tc.want)
 		}
 	}
+}
+
+func jsonEqual(a, b string) bool {
+	if a == "" || b == "" {
+		return a == b
+	}
+	var av, bv any
+	return json.Unmarshal([]byte(a), &av) == nil && json.Unmarshal([]byte(b), &bv) == nil && reflect.DeepEqual(av, bv)
 }

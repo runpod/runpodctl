@@ -14,7 +14,7 @@ import (
 func TestGetTemplateBackfillsPortsConfigFromGraphQL(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
-			if r.URL.Path != "/templates/tpl-1" {
+			if r.URL.Path != "/v2/templates/tpl-1" {
 				t.Errorf("unexpected rest v2 path %s", r.URL.Path)
 			}
 			// rest v2: ports present, port labels absent (not in its schema).
@@ -39,11 +39,11 @@ func TestGetTemplateBackfillsPortsConfigFromGraphQL(t *testing.T) {
 	viper.Set("apiUrl", server.URL)
 	defer viper.Set("apiUrl", "")
 
+	t.Setenv("RUNPOD_API_URL", server.URL)
 	client, err := NewClient()
 	if err != nil {
 		t.Fatalf("NewClient() error = %v", err)
 	}
-	client.baseURL = server.URL
 
 	tmpl, err := client.GetTemplate("tpl-1")
 	if err != nil {

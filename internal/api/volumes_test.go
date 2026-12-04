@@ -10,7 +10,7 @@ import (
 
 func TestListNetworkVolumes(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/network-volumes" {
+		if r.URL.Path != "/v2/network-volumes" {
 			t.Errorf("expected /network-volumes, got %s", r.URL.Path)
 		}
 		// two pages: the list must follow the cursor, not stop at the first
@@ -41,7 +41,7 @@ func TestListNetworkVolumes(t *testing.T) {
 
 func TestGetNetworkVolume(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/network-volumes/vol-123" {
+		if r.URL.Path != "/v2/network-volumes/vol-123" {
 			t.Errorf("expected /network-volumes/vol-123, got %s", r.URL.Path)
 		}
 		_, _ = io.WriteString(w, `{"id":"vol-123","name":"my-volume","size":500,"dataCenter":"US-TX-1","type":"STANDARD"}`)
@@ -60,8 +60,8 @@ func TestGetNetworkVolume(t *testing.T) {
 
 func TestCreateNetworkVolume(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/network-volumes" {
-			t.Errorf("expected POST /network-volumes, got %s %s", r.Method, r.URL.Path)
+		if r.Method != http.MethodPost || r.URL.Path != "/v2/network-volumes" {
+			t.Errorf("expected POST /v2/network-volumes, got %s %s", r.Method, r.URL.Path)
 		}
 		var body map[string]interface{}
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -102,7 +102,7 @@ func TestUpdateNetworkVolume(t *testing.T) {
 				gotMethod = r.Method
 				body, _ := io.ReadAll(r.Body)
 				gotBody = string(body)
-				if r.URL.Path != "/network-volumes/vol-123" {
+				if r.URL.Path != "/v2/network-volumes/vol-123" {
 					t.Errorf("expected /network-volumes/vol-123, got %s", r.URL.Path)
 				}
 				_, _ = io.WriteString(w, `{"id":"vol-123","name":"v","size":20,"dataCenter":"EU-RO-1","type":"STANDARD"}`)
@@ -129,8 +129,8 @@ func TestUpdateNetworkVolume(t *testing.T) {
 
 func TestDeleteNetworkVolume(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodDelete || r.URL.Path != "/network-volumes/vol-123" {
-			t.Errorf("expected DELETE /network-volumes/vol-123, got %s %s", r.Method, r.URL.Path)
+		if r.Method != http.MethodDelete || r.URL.Path != "/v2/network-volumes/vol-123" {
+			t.Errorf("expected DELETE /v2/network-volumes/vol-123, got %s %s", r.Method, r.URL.Path)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
