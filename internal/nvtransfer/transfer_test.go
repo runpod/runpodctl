@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -540,32 +541,36 @@ func TestDownloadRefusesFileThatIsAlsoAFolder(t *testing.T) {
 }
 
 func TestUploadBodyIdleWatchCancelsAndSeekResets(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	r := newIdleSectionReader(io.NewSectionReader(strings.NewReader("abc"), 0, 3), 30*time.Millisecond, cancel)
-	defer r.stop()
-	time.Sleep(15 * time.Millisecond)
-	if _, err := r.Seek(0, io.SeekStart); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(20 * time.Millisecond)
-	if ctx.Err() != nil {
-		t.Fatal("seek must reset the idle window")
-	}
-	if b, err := io.ReadAll(r); err != nil || string(b) != "abc" {
-		t.Fatalf("read %q, %v", b, err)
-	}
-	// eof ends the watch: a slow server reply is not a stalled body
-	time.Sleep(50 * time.Millisecond)
-	if ctx.Err() != nil {
-		t.Fatal("the watch must end at eof")
-	}
-	ctx2, cancel2 := context.WithCancel(context.Background())
-	stalled := newIdleSectionReader(io.NewSectionReader(strings.NewReader("abc"), 0, 3), 10*time.Millisecond, cancel2)
-	defer stalled.stop()
-	time.Sleep(40 * time.Millisecond)
-	if ctx2.Err() == nil {
-		t.Fatal("a body nobody reads must be canceled")
-	}
+	// Use virtual time so scheduler delays cannot expire the idle window early.
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		r := newIdleSectionReader(io.NewSectionReader(strings.NewReader("abc"), 0, 3), 30*time.Millisecond, cancel)
+		defer r.stop()
+		time.Sleep(15 * time.Millisecond)
+		if _, err := r.Seek(0, io.SeekStart); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond)
+		if ctx.Err() != nil {
+			t.Fatal("seek must reset the idle window")
+		}
+		if b, err := io.ReadAll(r); err != nil || string(b) != "abc" {
+			t.Fatalf("read %q, %v", b, err)
+		}
+		// eof ends the watch: a slow server reply is not a stalled body
+		time.Sleep(50 * time.Millisecond)
+		if ctx.Err() != nil {
+			t.Fatal("the watch must end at eof")
+		}
+		ctx2, cancel2 := context.WithCancel(context.Background())
+		stalled := newIdleSectionReader(io.NewSectionReader(strings.NewReader("abc"), 0, 3), 10*time.Millisecond, cancel2)
+		defer stalled.stop()
+		time.Sleep(40 * time.Millisecond)
+		synctest.Wait()
+		if ctx2.Err() == nil {
+			t.Fatal("a body nobody reads must be canceled")
+		}
+	})
 }
 
 func TestDownloadMissingFolderIsNotFound(t *testing.T) {
