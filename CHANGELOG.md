@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.1.3](https://github.com/runpod/runpodctl/compare/v3.1.2...v3.1.3) (2026-12-07)
+
+
+### Bug Fixes
+
+* **api:** bound REST v2 response reads and redact redirect locations ([adf672f](https://github.com/runpod/runpodctl/commit/adf672f73d593442c755754b3a4b8daa0ec02ebd))
+
+
+### Code Refactoring
+
+* **api:** retry REST v2 PUT and DELETE like GET, and add /v2 to a REST API URL without it, following the Go SDK ([adf672f](https://github.com/runpod/runpodctl/commit/adf672f73d593442c755754b3a4b8daa0ec02ebd))
+* **api:** send REST v2 calls through the generated Go SDK ([adf672f](https://github.com/runpod/runpodctl/commit/adf672f73d593442c755754b3a4b8daa0ec02ebd))
+* **registry:** drop the username field from registry list and get output; the API does not return it ([adf672f](https://github.com/runpod/runpodctl/commit/adf672f73d593442c755754b3a4b8daa0ec02ebd))
+
 ## [3.1.2](https://github.com/runpod/runpodctl/compare/v3.1.1...v3.1.2) (2026-12-03)
 
 
