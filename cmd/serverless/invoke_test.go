@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/runpod/runpodctl/internal/api"
@@ -426,7 +427,10 @@ func TestWaitForTerminal_BudgetGoneAfterTransientFailure(t *testing.T) {
 
 	var err error
 	_, stderr := captureOutput(t, func() {
-		_, err = waitForTerminal(client, "ep-1", mustJob(`{"id":"job-1","status":"IN_QUEUE"}`), time.Now().Add(5*time.Millisecond))
+		// A virtual clock guarantees that a poll runs before the budget expires.
+		synctest.Test(t, func(_ *testing.T) {
+			_, err = waitForTerminal(client, "ep-1", mustJob(`{"id":"job-1","status":"IN_QUEUE"}`), time.Now().Add(5*time.Millisecond))
+		})
 	})
 	if code := errorCode(t, err); code != "timeout" {
 		t.Fatalf("code = %q, want timeout (err %v)", code, err)

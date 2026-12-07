@@ -14,7 +14,7 @@ import (
 // the cli always has (High, not HIGH), and keeps the per-data-center breakdown.
 func TestListGpuTypes_PricingAndPerDC(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/catalog/gpus" || r.URL.Query().Get("include") != "AVAILABILITY" || r.URL.Query().Get("product") != "POD" {
+		if r.URL.Path != "/v2/catalog/gpus" || r.URL.Query().Get("include") != "AVAILABILITY" || r.URL.Query().Get("product") != "POD" {
 			t.Errorf("unexpected request %s?%s", r.URL.Path, r.URL.RawQuery)
 		}
 		_, _ = io.WriteString(w, `{"gpus":[
@@ -115,9 +115,10 @@ func TestListServerlessGpuPoolsGroupsCatalogByPool(t *testing.T) {
 // it (found live on PR #340).
 func TestResolveServerlessGpuPoolID_PoolQueryFailurePropagates(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/catalog/gpus" {
+		if r.URL.Path != "/v2/catalog/gpus" {
 			t.Errorf("unexpected request %s", r.URL.Path)
 		}
+		w.Header().Set("Retry-After", "0") // skip the SDK's retry backoff
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer server.Close()
@@ -136,7 +137,7 @@ func TestResolveServerlessGpuPoolID_PoolQueryFailurePropagates(t *testing.T) {
 
 func TestListDataCentersCarriesRegionAndLegacyStock(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/catalog/datacenters" || r.URL.Query().Get("include") != "GPU_AVAILABILITY" {
+		if r.URL.Path != "/v2/catalog/datacenters" || r.URL.Query().Get("include") != "GPU_AVAILABILITY" {
 			t.Errorf("unexpected request %s?%s", r.URL.Path, r.URL.RawQuery)
 		}
 		_, _ = io.WriteString(w, `{"dataCenters":[{"id":"AP-IN-1","name":"AP-IN-1","region":"ASIA",
@@ -193,6 +194,7 @@ func TestStockRank(t *testing.T) {
 // with one catalog read, its failure is the command's
 func TestListGpuTypes_CatalogFailureIsAnError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "0") // skip the SDK's retry backoff
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer server.Close()

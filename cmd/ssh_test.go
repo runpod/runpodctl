@@ -123,9 +123,9 @@ func sshStub(t *testing.T, pods string) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/pods":
+		case "/v2/pods":
 			_, _ = w.Write([]byte(`{"pods":` + pods + `,"pagination":{"hasNextPage":false,"nextCursor":null}}`))
-		case "/account/ssh-keys":
+		case "/v2/account/ssh-keys":
 			_, _ = w.Write([]byte(`{"keys":[]}`))
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)

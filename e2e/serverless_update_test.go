@@ -3,12 +3,17 @@
 package e2e
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/runpod/runpodctl/internal/api"
+	"github.com/runpod/runpodctl/internal/configenv"
 )
 
 func TestE2E_RESTReadRouting(t *testing.T) {
@@ -37,15 +42,12 @@ func TestE2E_ServerlessUpdateV2(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := fmt.Sprintf("con-2158-%d", time.Now().UnixNano())
-	data, err := client.PostV2("/serverless", map[string]any{
+	data := postREST(t, "/serverless", map[string]any{
 		"name": name, "image": mockWorkerImage, "type": "QUEUE",
 		"gpu":     map[string]any{"pools": []string{"ADA_24"}, "count": 1},
 		"workers": map[string]any{"min": 0, "max": 0, "idleTimeout": 5},
 		"scaling": map[string]any{"type": "QUEUE_DELAY", "queueDelay": 0.5},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	var created struct {
 		ID string `json:"id"`
 	}
@@ -119,4 +121,41 @@ func assertNoWorkerLogs(t *testing.T, endpointID string) {
 	if logs.exitCode == 0 || logs.stderrError(t).Code != "conflict" {
 		t.Fatalf("expected no-worker log discovery conflict: %s", logs.stderr)
 	}
+}
+
+// postREST sends a POST to the REST API directly, for a resource the cli
+// cannot create itself (endpoint create goes through graphql).
+func postREST(t *testing.T, path string, body any) []byte {
+	t.Helper()
+	base := configenv.RESTURL()
+	if base == "" {
+		base = api.DefaultBaseURL
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, strings.TrimRight(base, "/")+path, bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+configenv.APIKey())
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			t.Errorf("close response: %v", closeErr)
+		}
+	}()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		t.Fatalf("POST %s: status %d: %s", path, resp.StatusCode, data)
+	}
+	return data
 }

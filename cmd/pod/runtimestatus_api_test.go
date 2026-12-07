@@ -35,15 +35,15 @@ func (s *stub) start(t *testing.T) {
 		s.requests = append(s.requests, r.URL.Path)
 
 		switch {
-		case r.URL.Path == "/account/ssh-keys":
+		case r.URL.Path == "/v2/account/ssh-keys":
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{"keys": []string{}})
-		case r.URL.Path == "/pods":
+		case r.URL.Path == "/v2/pods":
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
 				"pods":       s.pods,
 				"pagination": map[string]interface{}{"hasNextPage": false, "nextCursor": nil},
 			})
-		case strings.HasPrefix(r.URL.Path, "/pods/"):
-			id := strings.TrimPrefix(r.URL.Path, "/pods/")
+		case strings.HasPrefix(r.URL.Path, "/v2/pods/"):
+			id := strings.TrimPrefix(r.URL.Path, "/v2/pods/")
 			for _, p := range s.pods {
 				if p["id"] == id {
 					_ = json.NewEncoder(w).Encode(p)
@@ -225,8 +225,8 @@ func TestRunList_RuntimeStatus(t *testing.T) {
 			}
 			// one read: status and telemetry share a snapshot, and nothing else
 			// is called
-			if len(s.requests) != 1 || s.requests[0] != "/pods" {
-				t.Errorf("requests = %v, want exactly one GET /pods", s.requests)
+			if len(s.requests) != 1 || s.requests[0] != "/v2/pods" {
+				t.Errorf("requests = %v, want exactly one GET /v2/pods", s.requests)
 			}
 		})
 	}

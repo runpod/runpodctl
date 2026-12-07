@@ -9,7 +9,7 @@ import (
 
 func TestListContainerRegistryAuths(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/registries" {
+		if r.URL.Path != "/v2/registries" {
 			t.Errorf("expected /registries, got %s", r.URL.Path)
 		}
 		json.NewEncoder(w).Encode(map[string][]ContainerRegistryAuth{"registries": {
@@ -32,13 +32,12 @@ func TestListContainerRegistryAuths(t *testing.T) {
 
 func TestGetContainerRegistryAuth(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/registries/reg-123" {
+		if r.URL.Path != "/v2/registries/reg-123" {
 			t.Errorf("expected /registries/reg-123, got %s", r.URL.Path)
 		}
 		json.NewEncoder(w).Encode(ContainerRegistryAuth{
-			ID:       "reg-123",
-			Name:     "my-registry",
-			Username: "user",
+			ID:   "reg-123",
+			Name: "my-registry",
 		})
 	}))
 	defer server.Close()
@@ -56,15 +55,14 @@ func TestGetContainerRegistryAuth(t *testing.T) {
 
 func TestCreateContainerRegistryAuth(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/registries" {
-			t.Errorf("expected POST /registries, got %s %s", r.Method, r.URL.Path)
+		if r.Method != http.MethodPost || r.URL.Path != "/v2/registries" {
+			t.Errorf("expected POST /v2/registries, got %s %s", r.Method, r.URL.Path)
 		}
 		var req ContainerRegistryAuthCreateRequest
 		json.NewDecoder(r.Body).Decode(&req)
 		json.NewEncoder(w).Encode(ContainerRegistryAuth{
-			ID:       "new-reg-id",
-			Name:     req.Name,
-			Username: req.Username,
+			ID:   "new-reg-id",
+			Name: req.Name,
 		})
 	}))
 	defer server.Close()
@@ -86,8 +84,8 @@ func TestCreateContainerRegistryAuth(t *testing.T) {
 
 func TestDeleteContainerRegistryAuth(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodDelete || r.URL.Path != "/registries/reg-123" {
-			t.Errorf("expected DELETE /registries/reg-123, got %s %s", r.Method, r.URL.Path)
+		if r.Method != http.MethodDelete || r.URL.Path != "/v2/registries/reg-123" {
+			t.Errorf("expected DELETE /v2/registries/reg-123, got %s %s", r.Method, r.URL.Path)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))

@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/runpod/go-sdk/v2/lib/types"
 )
 
 const (
@@ -21,14 +23,14 @@ const (
 func sshKeyServer(t *testing.T, keys []string, puts *[][]string) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/account/ssh-keys" {
+		if r.URL.Path != "/v2/account/ssh-keys" {
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
 		switch r.Method {
 		case http.MethodGet:
-			_ = json.NewEncoder(w).Encode(sshKeysBody{Keys: keys})
+			_ = json.NewEncoder(w).Encode(types.SshKeys{Keys: keys})
 		case http.MethodPut:
-			var body sshKeysBody
+			var body types.UpdateSshKeysRequest
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			*puts = append(*puts, body.Keys)
 			_ = json.NewEncoder(w).Encode(body)

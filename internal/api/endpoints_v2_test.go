@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/runpod/go-sdk/v2/transport"
 	"github.com/spf13/viper"
 )
 
@@ -24,13 +25,13 @@ func (s *v2EndpointStub) client(t *testing.T) *Client {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.requests = append(s.requests, r.Method+" "+r.URL.Path)
 		switch {
-		case r.URL.Path == "/catalog/gpus":
+		case r.URL.Path == "/v2/catalog/gpus":
 			_, _ = w.Write([]byte(`{"gpus":[
 				{"id":"NVIDIA A40","pool":"AMPERE_48"},
 				{"id":"NVIDIA RTX A6000","pool":"AMPERE_48"},
 				{"id":"NVIDIA L4","pool":"ADA_24"}
 			]}`))
-		case r.URL.Path == "/serverless" && r.Method == http.MethodGet:
+		case r.URL.Path == "/v2/serverless" && r.Method == http.MethodGet:
 			var items []string
 			for _, id := range []string{"ep-1", "ep-2"} {
 				if raw, ok := s.endpoints[id]; ok {
@@ -40,8 +41,8 @@ func (s *v2EndpointStub) client(t *testing.T) *Client {
 			_, _ = w.Write([]byte(`{"endpoints":[` + strings.Join(items, ",") + `],"pagination":{"hasNextPage":false}}`))
 		case strings.HasSuffix(r.URL.Path, "/workers"):
 			_, _ = w.Write([]byte(`{"workers":[{"id":"w-1","status":"RUNNING"}]}`))
-		case strings.HasPrefix(r.URL.Path, "/serverless/"):
-			id := strings.TrimPrefix(r.URL.Path, "/serverless/")
+		case strings.HasPrefix(r.URL.Path, "/v2/serverless/"):
+			id := strings.TrimPrefix(r.URL.Path, "/v2/serverless/")
 			raw, ok := s.endpoints[id]
 			if !ok {
 				w.WriteHeader(http.StatusNotFound)
@@ -65,9 +66,7 @@ func (s *v2EndpointStub) client(t *testing.T) *Client {
 		}
 	}))
 	t.Cleanup(server.Close)
-	t.Setenv("RUNPOD_API_URL", server.URL)
 	client := newV2TestClient(t, server)
-	client.baseURL = server.URL
 	return client
 }
 
@@ -203,7 +202,7 @@ func TestDeleteEndpoint_V2(t *testing.T) {
 	if err := client.DeleteEndpoint("ep-1"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(stub.requests) != 1 || stub.requests[0] != "DELETE /serverless/ep-1" {
+	if len(stub.requests) != 1 || stub.requests[0] != "DELETE /v2/serverless/ep-1" {
 		t.Errorf("requests = %v", stub.requests)
 	}
 }
@@ -256,13 +255,13 @@ func (s *updateModelsStub) client(t *testing.T) *Client {
 	t.Cleanup(server.Close)
 
 	t.Setenv("RUNPOD_API_KEY", "test-key")
+	t.Setenv("RUNPOD_API_URL", "http://rest.invalid")
 	viper.Set("apiUrl", server.URL)
 
 	client, err := NewClient()
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
-	client.baseURL = "http://rest.invalid"
 	return client
 }
 
@@ -398,7 +397,8 @@ func TestUpdateEndpointModels_CPUEndpointNeedsNoGpuIDs(t *testing.T) {
 // a missing catalog must not print as an endpoint with no gpus
 func TestGetEndpoint_CatalogFailureIsAnError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/catalog/gpus" {
+		if r.URL.Path == "/v2/catalog/gpus" {
+			w.Header().Set("Retry-After", "0") // skip the SDK's retry backoff
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"title":"Service Unavailable","status":503}`))
 			return
@@ -418,8 +418,9 @@ func TestGetEndpoint_WorkerReadFailureIsAnError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/workers"):
+			w.Header().Set("Retry-After", "0") // skip the SDK's retry backoff
 			w.WriteHeader(http.StatusInternalServerError)
-		case r.URL.Path == "/catalog/gpus":
+		case r.URL.Path == "/v2/catalog/gpus":
 			_, _ = w.Write([]byte(`{"gpus":[]}`))
 		default:
 			_, _ = w.Write([]byte(v2GpuEndpoint))
@@ -477,9 +478,9 @@ func TestUpdateEndpoint_V2Patch(t *testing.T) {
 			if !reflect.DeepEqual(stub.patched, want) {
 				t.Fatalf("body = %#v, want %#v", stub.patched, want)
 			}
-			wantRequests := []string{"PATCH /serverless/ep-1"}
+			wantRequests := []string{"PATCH /v2/serverless/ep-1"}
 			if tc.reads == 1 {
-				wantRequests = append([]string{"GET /serverless/ep-1"}, wantRequests...)
+				wantRequests = append([]string{"GET /v2/serverless/ep-1"}, wantRequests...)
 			}
 			if !reflect.DeepEqual(stub.requests, wantRequests) {
 				t.Fatalf("requests = %v, want %v", stub.requests, wantRequests)
@@ -554,7 +555,7 @@ func TestUpdateEndpoint_V2Failures(t *testing.T) {
 				var methods []string
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					methods = append(methods, r.Method)
-					if r.URL.Path != "/serverless/ep-1" {
+					if r.URL.Path != "/v2/serverless/ep-1" {
 						t.Errorf("unexpected path %s", r.URL.Path)
 					}
 					w.Header().Set("Retry-After", "0")
@@ -577,7 +578,7 @@ func TestUpdateEndpoint_V2Failures(t *testing.T) {
 				}
 				want := []string{method}
 				if read && status == http.StatusServiceUnavailable {
-					want = make([]string, maxRetryAttempts)
+					want = make([]string, transport.DefaultMaxAttempts)
 					for i := range want {
 						want[i] = method
 					}
@@ -639,5 +640,30 @@ func TestGetEndpoint_LocationsAndStartCmd(t *testing.T) {
 	cmd, _ := ep.Template["dockerStartCmd"].([]string)
 	if strings.Join(cmd, " ") != "python -u handler.py" {
 		t.Errorf("template dockerStartCmd = %#v", ep.Template["dockerStartCmd"])
+	}
+}
+
+func TestListEndpointWorkersPassesAnEmptyIDToTheAPI(t *testing.T) {
+	var path string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		writeBody(t, w, `{"status":422,"title":"Request validation failed."}`)
+	}))
+	defer server.Close()
+	t.Setenv("RUNPOD_API_KEY", "test-key")
+	t.Setenv("RUNPOD_API_URL", server.URL)
+
+	v2, err := NewV2Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = v2.ListEndpointWorkers(t.Context(), "")
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("err = %v, want the API's 422", err)
+	}
+	if !strings.HasSuffix(path, "/serverless//workers") {
+		t.Fatalf("path = %q, want the empty id sent as is", path)
 	}
 }
