@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -54,11 +53,11 @@ func TestBillingUsesV2RoutesAndFilters(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				// parameter order is not behaviour; compare them sorted
+				// parameter order is not behavior; compare them sorted
 				if got := r.URL.Query().Encode(); r.URL.Path != tt.wantPath || got != tt.wantQuery {
 					t.Errorf("got %s?%s, want %s?%s", r.URL.Path, got, tt.wantPath, tt.wantQuery)
 				}
-				_, _ = io.WriteString(w, tt.body)
+				writeBody(t, w, tt.body)
 			}))
 			defer server.Close()
 
@@ -79,7 +78,7 @@ func TestBillingUsesV2RoutesAndFilters(t *testing.T) {
 
 func TestBillingEmptyIsAnEmptyList(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, `{"records":null,"metadata":{}}`)
+		writeBody(t, w, `{"records":null,"metadata":{}}`)
 	}))
 	defer server.Close()
 
@@ -98,7 +97,7 @@ func TestBillingSendsUnparsableTimesForTheAPIToReject(t *testing.T) {
 		gotQuery = r.URL.Query().Encode()
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(http.StatusUnprocessableEntity)
-		_, _ = io.WriteString(w, `{"title":"Unprocessable Entity","status":422,"detail":"Request validation failed."}`)
+		writeBody(t, w, `{"title":"Unprocessable Entity","status":422,"detail":"Request validation failed."}`)
 	}))
 	defer server.Close()
 

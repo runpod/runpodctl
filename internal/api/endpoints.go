@@ -136,7 +136,7 @@ func (c *Client) ListEndpoints(opts *EndpointListOptions) ([]Endpoint, error) {
 	}
 	endpoints := make([]Endpoint, 0, len(v2Endpoints))
 	for i := range v2Endpoints {
-		out := endpointFromSDK(v2Endpoints[i], poolTypes)
+		out := endpointFromSDK(&v2Endpoints[i], poolTypes)
 		if err := c.decorateEndpoint(&out, &v2Endpoints[i], opts, workers); err != nil {
 			return nil, err
 		}
@@ -176,7 +176,7 @@ func (c *Client) GetEndpoint(endpointID string, includeTemplate, includeWorkers 
 	if err != nil {
 		return nil, err
 	}
-	out := endpointFromSDK(*e, poolTypes)
+	out := endpointFromSDK(e, poolTypes)
 	if err := c.decorateEndpoint(&out, e, opts, workers); err != nil {
 		return nil, err
 	}
@@ -193,56 +193,64 @@ func (c *Client) UpdateEndpoint(endpointID string, req *EndpointUpdateRequest) e
 		body.Workers = &types.EndpointWorkers{Min: req.WorkersMin, Max: req.WorkersMax, IdleTimeout: req.IdleTimeout}
 	}
 	if req.ScalerType != "" || req.ScalerValue != nil {
-		scalerType := req.ScalerType
-		var value float64
-		if req.ScalerType == "" || req.ScalerValue == nil {
-			current, err := c.getSDKEndpoint(endpointID)
-			if err != nil {
-				return err
-			}
-			scaling := endpointScalingOf(*current)
-			if scalerType == "" {
-				scalerType = scaling.Type
-			}
-			switch scaling.Type {
-			case "QUEUE_DELAY":
-				if scaling.QueueDelay != nil {
-					value = *scaling.QueueDelay
-				}
-			case "REQUEST_COUNT":
-				if scaling.RequestCount != nil {
-					value = float64(*scaling.RequestCount)
-				}
-			}
+		scaling, err := c.endpointScaleUpdate(endpointID, req)
+		if err != nil {
+			return err
 		}
-		if req.ScalerValue != nil {
-			value = float64(*req.ScalerValue)
-		}
-		var scaling types.EndpointScaling
-		switch scalerType {
-		case "QUEUE_DELAY":
-			if value < 0.5 {
-				return errors.New("queue delay must be at least 0.5 seconds, set --scale-threshold")
-			}
-			if err := scaling.FromQueueDelayScaling(types.QueueDelayScaling{Type: types.QueueDelayScalingTypeQueueDelay, QueueDelay: float32(value)}); err != nil {
-				return err
-			}
-		case "REQUEST_COUNT":
-			if value < 1 || value != float64(int(value)) {
-				return errors.New("request count must be a positive integer, set --scale-threshold")
-			}
-			if err := scaling.FromRequestCountScaling(types.RequestCountScaling{Type: types.RequestCountScalingTypeRequestCount, RequestCount: int(value)}); err != nil {
-				return err
-			}
-		default:
-			return fmt.Errorf("unsupported scaling type %q", scalerType)
-		}
-		body.Scaling = &scaling
+		body.Scaling = scaling
 	}
 	_, err := c.sdkSend(func(ctx context.Context, sdk *runpod.Client) (*http.Response, error) {
 		return sdk.Serverless.UpdateEndpoint(ctx, endpointID, body)
 	})
 	return err
+}
+
+func (c *Client) endpointScaleUpdate(endpointID string, req *EndpointUpdateRequest) (*types.EndpointScaling, error) {
+	scalerType := req.ScalerType
+	var value float64
+	if req.ScalerType == "" || req.ScalerValue == nil {
+		current, err := c.getSDKEndpoint(endpointID)
+		if err != nil {
+			return nil, err
+		}
+		scaling := endpointScalingOf(current)
+		if scalerType == "" {
+			scalerType = scaling.Type
+		}
+		switch scaling.Type {
+		case "QUEUE_DELAY":
+			if scaling.QueueDelay != nil {
+				value = *scaling.QueueDelay
+			}
+		case "REQUEST_COUNT":
+			if scaling.RequestCount != nil {
+				value = float64(*scaling.RequestCount)
+			}
+		}
+	}
+	if req.ScalerValue != nil {
+		value = float64(*req.ScalerValue)
+	}
+	var scaling types.EndpointScaling
+	switch scalerType {
+	case "QUEUE_DELAY":
+		if value < 0.5 {
+			return nil, errors.New("queue delay must be at least 0.5 seconds, set --scale-threshold")
+		}
+		if err := scaling.FromQueueDelayScaling(types.QueueDelayScaling{Type: types.QueueDelayScalingTypeQueueDelay, QueueDelay: float32(value)}); err != nil {
+			return nil, err
+		}
+	case "REQUEST_COUNT":
+		if value < 1 || value != float64(int(value)) {
+			return nil, errors.New("request count must be a positive integer, set --scale-threshold")
+		}
+		if err := scaling.FromRequestCountScaling(types.RequestCountScaling{Type: types.RequestCountScalingTypeRequestCount, RequestCount: int(value)}); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, fmt.Errorf("unsupported scaling type %q", scalerType)
+	}
+	return &scaling, nil
 }
 
 // endpoint templates stay on graphql: rest v2 copies a template into a hidden

@@ -57,7 +57,7 @@ func (c *Client) decorateEndpoint(out *Endpoint, e *types.Endpoint, opts *Endpoi
 		return nil
 	}
 	if opts.IncludeTemplate {
-		out.Template = endpointInlineTemplate(*e)
+		out.Template = endpointInlineTemplate(e)
 	}
 	if opts.IncludeWorkers {
 		list, err := workers.ListEndpointWorkersWithTimeout(e.Id)

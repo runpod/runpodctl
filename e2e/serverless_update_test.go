@@ -145,7 +145,11 @@ func postREST(t *testing.T, path string, body any) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			t.Errorf("close response: %v", closeErr)
+		}
+	}()
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatal(err)

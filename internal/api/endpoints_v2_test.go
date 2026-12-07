@@ -648,7 +648,7 @@ func TestListEndpointWorkersPassesAnEmptyIDToTheAPI(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path = r.URL.Path
 		w.WriteHeader(http.StatusUnprocessableEntity)
-		_, _ = w.Write([]byte(`{"status":422,"title":"Request validation failed."}`))
+		writeBody(t, w, `{"status":422,"title":"Request validation failed."}`)
 	}))
 	defer server.Close()
 	t.Setenv("RUNPOD_API_KEY", "test-key")

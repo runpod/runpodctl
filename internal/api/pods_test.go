@@ -234,7 +234,7 @@ func TestUpdatePodCompletesVolumeFromCurrentMount(t *testing.T) {
 				case http.MethodPatch:
 					var body map[string]json.RawMessage
 					_ = json.NewDecoder(r.Body).Decode(&body)
-					// key order is not behaviour; compare the values
+					// key order is not behavior; compare the values
 					if got := string(body["mounts"]); !jsonEqual(got, tt.wantMounts) {
 						t.Errorf("mounts = %s, want %s", got, tt.wantMounts)
 					}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/url"
 	"time"
@@ -99,9 +100,7 @@ func (q billingQuery) rawTimes(_ context.Context, req *http.Request) error {
 		return nil
 	}
 	query := req.URL.Query()
-	for k, v := range q.raw {
-		query[k] = v
-	}
+	maps.Copy(query, q.raw)
 	req.URL.RawQuery = query.Encode()
 	return nil
 }

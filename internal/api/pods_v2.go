@@ -55,7 +55,7 @@ func parseSDKPod(data []byte) (*Pod, error) {
 	if err := json.Unmarshal(data, &p); err != nil {
 		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
-	pod := podFromSDK(p)
+	pod := podFromSDK(&p)
 	return &pod, nil
 }
 
@@ -94,7 +94,8 @@ func (c *Client) GetPods() ([]*LegacyPod, error) {
 		return nil, err
 	}
 	out := make([]*LegacyPod, 0, len(pods))
-	for _, p := range pods {
+	for i := range pods {
+		p := &pods[i]
 		out = append(out, legacyPodFromSDK(p))
 	}
 	return out, nil
@@ -108,7 +109,7 @@ func (c *Client) GetPodRuntime(podID string) (*LegacyPod, error) {
 	if err != nil {
 		return nil, err
 	}
-	return legacyPodFromSDK(*p), nil
+	return legacyPodFromSDK(p), nil
 }
 
 // GetLegacyPods returns every pod as the legacy `get pod` command prints it:
@@ -122,7 +123,8 @@ func (c *Client) GetLegacyPods() ([]*LegacyPod, error) {
 	}
 	var gpuNames map[string]string
 	out := make([]*LegacyPod, 0, len(pods))
-	for _, p := range pods {
+	for i := range pods {
+		p := &pods[i]
 		legacy := legacyPodFromSDK(p)
 		legacy.PodType = "RESERVED"
 		machine := &LegacyMachine{GpuDisplayName: "unknown", Location: legacyLocation(deref(p.DataCenterId))}
@@ -150,7 +152,8 @@ func (c *Client) catalogGpuNames() map[string]string {
 	if err != nil {
 		return names
 	}
-	for _, gpu := range gpus {
+	for i := range gpus {
+		gpu := &gpus[i]
 		names[gpu.Id] = gpu.Name
 	}
 	return names

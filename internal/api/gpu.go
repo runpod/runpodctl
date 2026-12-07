@@ -135,7 +135,8 @@ func (c *Client) ListGpuTypes(includeUnavailable bool) ([]GpuTypeWithAvailabilit
 	}
 
 	var result []GpuTypeWithAvailability
-	for _, gpu := range gpus {
+	for i := range gpus {
+		gpu := &gpus[i]
 		out := gpuTypeFromSDK(gpu)
 		if !includeUnavailable && !out.Available {
 			continue
@@ -207,7 +208,8 @@ func (c *Client) ListServerlessGpuPools() ([]ServerlessGpuPool, error) {
 	}
 	var pools []ServerlessGpuPool
 	index := map[string]int{}
-	for _, gpu := range gpus {
+	for i := range gpus {
+		gpu := &gpus[i]
 		if gpu.Pool == nil || *gpu.Pool == "" {
 			continue
 		}
@@ -290,7 +292,8 @@ func (c *Client) ListDataCenters() ([]DataCenter, error) {
 		return nil, err
 	}
 	dataCenters := make([]DataCenter, 0, len(resp.DataCenters))
-	for _, dc := range resp.DataCenters {
+	for i := range resp.DataCenters {
+		dc := &resp.DataCenters[i]
 		dataCenters = append(dataCenters, dataCenterFromSDK(dc))
 	}
 	return dataCenters, nil

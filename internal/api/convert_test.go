@@ -50,13 +50,15 @@ func requireAllFieldsSet(t *testing.T, v any, allowZero ...string) {
 				}
 				walk(p, v.Field(i))
 			}
+		default:
+			// Scalar fields are checked by their parent struct.
 		}
 	}
 	walk("", reflect.ValueOf(v))
 }
 
 func TestNetworkVolumeFromSDK(t *testing.T) {
-	got := networkVolumeFromSDK(types.NetworkVolume{
+	got := networkVolumeFromSDK(&types.NetworkVolume{
 		Id: "vol-abc123", Name: "models", Size: 50, DataCenter: "EU-RO-1", Type: "STANDARD",
 	})
 	requireAllFieldsSet(t, got)
@@ -86,7 +88,7 @@ func TestGpuTypeFromSDK(t *testing.T) {
 	}
 	gpu.Price.Secure, gpu.Price.Community = 0.69, 0.34
 
-	got := gpuTypeFromSDK(gpu)
+	got := gpuTypeFromSDK(&gpu)
 	requireAllFieldsSet(t, got)
 	want := GpuTypeWithAvailability{
 		GpuType: GpuType{
@@ -106,7 +108,7 @@ func TestGpuTypeFromSDK(t *testing.T) {
 }
 
 func TestDataCenterFromSDK(t *testing.T) {
-	got := dataCenterFromSDK(types.DataCenter{
+	got := dataCenterFromSDK(&types.DataCenter{
 		Id: "EU-RO-1", Name: "Europe Romania 1", Region: "EUROPE",
 		GpuAvailability: &[]types.CatalogResourceAvailability{
 			{Id: "NVIDIA A40", Name: "A40", Availability: "MEDIUM"},
@@ -132,7 +134,7 @@ func TestRegistryAuthFromSDK(t *testing.T) {
 
 func TestTemplateFromSDK(t *testing.T) {
 	registry := "reg-abc123"
-	got := templateFromSDK(types.Template{
+	got := templateFromSDK(&types.Template{
 		Id: "tpl-abc123", Name: "pytorch-dev", Image: "runpod/pytorch:2.1.0", Serverless: true, Public: true,
 		Category: "NVIDIA", Ports: []string{"8888/http"}, Disk: 20, Registry: &registry,
 		Entrypoint: &[]string{"bash"}, Cmd: &[]string{"-c", "run"}, Env: map[string]string{"HF_HOME": "/workspace/hf"},
@@ -151,10 +153,10 @@ func TestTemplateFromSDK(t *testing.T) {
 	}
 }
 
-func sdkTestPod() types.Pod {
+func sdkTestPod() *types.Pod {
 	count, uptime, private, public := 2, 3600, 22, 40022
 	ip, tcp, dc := "203.0.113.10", "tcp", "EU-RO-1"
-	return types.Pod{
+	return &types.Pod{
 		Id: "pod-abc123", Name: "my-pod", Status: "STARTING", Image: "runpod/pytorch:2.1.0",
 		CreatedAt: time.Date(2026, 6, 1, 12, 0, 0, 123000000, time.UTC),
 		Gpu:       &types.GpuConfig{Id: "NVIDIA A40", Count: &count, Memory: 62.5, VcpuCount: 16},
@@ -200,14 +202,14 @@ func TestLegacyPodFromSDK(t *testing.T) {
 }
 
 func TestPodFromSDKCPUAndMissingTime(t *testing.T) {
-	got := podFromSDK(types.Pod{Id: "pod-def456", Status: "EXITED", Cpu: &types.CpuConfig{Id: "cpu3c", Memory: 4, VcpuCount: 2}})
+	got := podFromSDK(&types.Pod{Id: "pod-def456", Status: "EXITED", Cpu: &types.CpuConfig{Id: "cpu3c", Memory: 4, VcpuCount: 2}})
 	// the API's zero time prints as v1 printed it
 	if got.MemoryInGb != 4 || got.VcpuCount != 2 || got.CreatedAt != "0001-01-01 00:00:00 +0000 UTC" || got.DesiredStatus != "EXITED" || got.GpuTypeID != "" {
 		t.Fatalf("got %+v", got)
 	}
 }
 
-func sdkTestEndpoint(t *testing.T, scaling string) types.Endpoint {
+func sdkTestEndpoint(t *testing.T, scaling string) *types.Endpoint {
 	t.Helper()
 	var e types.Endpoint
 	body := `{"id":"ep-abc123","name":"my-endpoint","image":"runpod/worker-vllm:stable","args":"python handler.py",
@@ -218,7 +220,7 @@ func sdkTestEndpoint(t *testing.T, scaling string) types.Endpoint {
 	if err := json.Unmarshal([]byte(body), &e); err != nil {
 		t.Fatal(err)
 	}
-	return e
+	return &e
 }
 
 func TestEndpointFromSDK(t *testing.T) {

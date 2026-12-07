@@ -45,7 +45,8 @@ func (c *Client) ListNetworkVolumes() ([]NetworkVolume, error) {
 		if err != nil {
 			return types.Pagination{}, err
 		}
-		for _, v := range page.NetworkVolumes {
+		for i := range page.NetworkVolumes {
+			v := &page.NetworkVolumes[i]
 			volumes = append(volumes, networkVolumeFromSDK(v))
 		}
 		return page.Pagination, nil
@@ -67,7 +68,7 @@ func (c *Client) GetNetworkVolume(volumeID string) (*NetworkVolume, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := networkVolumeFromSDK(*v)
+	out := networkVolumeFromSDK(v)
 	return &out, nil
 }
 
@@ -80,7 +81,7 @@ func (c *Client) CreateNetworkVolume(req *NetworkVolumeCreateRequest) (*NetworkV
 	if err != nil {
 		return nil, err
 	}
-	out := networkVolumeFromSDK(*v)
+	out := networkVolumeFromSDK(v)
 	return &out, nil
 }
 
@@ -108,7 +109,7 @@ func (c *Client) UpdateNetworkVolume(volumeID string, req *NetworkVolumeUpdateRe
 	if err != nil {
 		return nil, err
 	}
-	out := networkVolumeFromSDK(*v)
+	out := networkVolumeFromSDK(v)
 	return &out, nil
 }
 

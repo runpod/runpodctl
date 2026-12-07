@@ -162,7 +162,8 @@ func (c *Client) ListTemplates() ([]Template, error) {
 		if err != nil {
 			return types.Pagination{}, err
 		}
-		for _, t := range page.Templates {
+		for i := range page.Templates {
+			t := &page.Templates[i]
 			templates = append(templates, templateFromSDK(t))
 		}
 		return page.Pagination, nil
@@ -221,7 +222,8 @@ func (c *Client) listOfficialTemplates() ([]Template, error) {
 		return nil, err
 	}
 	templates := make([]Template, 0, len(list.Templates))
-	for _, raw := range list.Templates {
+	for i := range list.Templates {
+		raw := &list.Templates[i]
 		t := templateFromSDK(raw)
 		t.IsRunpod = true
 		templates = append(templates, listingFields(t))
@@ -368,7 +370,7 @@ func (c *Client) GetTemplate(templateID string) (*Template, error) {
 		}
 		return c.getTemplateByIDGraphQL(templateID)
 	}
-	t := templateFromSDK(*raw)
+	t := templateFromSDK(raw)
 	template := &t
 	if gql, gqlErr := c.getTemplateByIDGraphQL(templateID); gqlErr == nil {
 		template.Readme = gql.Readme
@@ -547,7 +549,7 @@ func (c *Client) writeTemplate(call sdkRequest) (*Template, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := templateFromSDK(*raw)
+	t := templateFromSDK(raw)
 	return &t, nil
 }
 

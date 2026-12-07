@@ -72,7 +72,8 @@ func (c *Client) ListPods(opts *PodListOptions) ([]Pod, error) {
 	// every pod), so the filters are applied here. the name filter is an exact,
 	// case-insensitive match, as v1's was.
 	pods := make([]Pod, 0, len(v2Pods))
-	for _, p := range v2Pods {
+	for i := range v2Pods {
+		p := &v2Pods[i]
 		if opts != nil {
 			if opts.Name != "" && !strings.EqualFold(p.Name, opts.Name) {
 				continue
@@ -119,7 +120,7 @@ func (c *Client) GetPod(podID string, includeMachine, includeNetworkVolume bool)
 	if err != nil {
 		return nil, err
 	}
-	pod := podFromSDK(*p)
+	pod := podFromSDK(p)
 
 	if includeMachine {
 		pod.Machine = map[string]interface{}{
@@ -187,7 +188,7 @@ func (c *Client) UpdatePod(podID string, req *PodUpdateRequest) (*Pod, error) {
 	if err != nil {
 		return nil, err
 	}
-	pod := podFromSDK(*p)
+	pod := podFromSDK(p)
 	return &pod, nil
 }
 

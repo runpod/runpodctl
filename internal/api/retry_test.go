@@ -22,7 +22,7 @@ func testResponse(status int, body string) *http.Response {
 
 func TestRejectedRESTURLFailsOnlyRESTCalls(t *testing.T) {
 	graphql := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"data":{"myself":{"id":"user-1"}}}`)
+		writeBody(t, w, `{"data":{"myself":{"id":"user-1"}}}`)
 	}))
 	defer graphql.Close()
 	t.Setenv("RUNPOD_API_KEY", "test-key")
@@ -84,7 +84,7 @@ func TestWorkerListRetriesTransientGet(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		_, _ = io.WriteString(w, `{"workers":[{"id":"worker-1"}]}`)
+		writeBody(t, w, `{"workers":[{"id":"worker-1"}]}`)
 	}))
 	defer server.Close()
 	t.Setenv("RUNPOD_API_KEY", "test-key")

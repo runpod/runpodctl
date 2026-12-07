@@ -105,7 +105,8 @@ func sdkSendContext(ctx context.Context, sdk *runpod.Client, call sdkRequest) ([
 	if err != nil {
 		return nil, fmt.Errorf("request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	// The response status and read error determine the result; cleanup must not change it.
+	defer resp.Body.Close() //nolint:errcheck // The body is read below or deliberately discarded.
 	// A failed response can follow an applied DELETE. A retry that returns 404
 	// confirms the requested state (absence), not which attempt removed it.
 	// Do not hide a first-attempt 404, a failed read, or an authorization error.
@@ -246,8 +247,8 @@ func dropEmptyStrings(fields ...string) func(context.Context, *http.Request) err
 			return err
 		}
 		var body map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &body); err != nil {
-			return err
+		if decodeErr := json.Unmarshal(raw, &body); decodeErr != nil {
+			return decodeErr
 		}
 		for _, f := range fields {
 			if string(body[f]) == `""` {

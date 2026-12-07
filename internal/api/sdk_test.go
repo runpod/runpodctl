@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	runpod "github.com/runpod/go-sdk/v2"
 	"github.com/runpod/go-sdk/v2/lib/types"
 	"github.com/runpod/go-sdk/v2/transport"
 )
@@ -26,7 +25,7 @@ func TestSDKRequestsGoUnderV2(t *testing.T) {
 		var got string
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			got = r.URL.Path
-			_, _ = io.WriteString(w, `{"id":"vol-1","name":"v","size":10,"dataCenter":"EU-RO-1"}`)
+			writeBody(t, w, `{"id":"vol-1","name":"v","size":10,"dataCenter":"EU-RO-1"}`)
 		}))
 		t.Setenv("RUNPOD_API_KEY", "test-key")
 		t.Setenv("RUNPOD_API_URL", server.URL+tc.base)
@@ -121,12 +120,18 @@ func TestSDKRedirectDropsCredentialsFromLocation(t *testing.T) {
 
 func TestSDKResponseBodyIsBounded(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"id":"`)
+		if _, err := io.WriteString(w, `{"id":"`); err != nil {
+			return
+		}
 		chunk := strings.Repeat("a", 1<<20)
 		for i := 0; i <= maxResponseBytes>>20; i++ {
-			_, _ = io.WriteString(w, chunk)
+			if _, err := io.WriteString(w, chunk); err != nil {
+				return
+			}
 		}
-		_, _ = io.WriteString(w, `"}`)
+		if _, err := io.WriteString(w, `"}`); err != nil {
+			return
+		}
 	}))
 	defer server.Close()
 
@@ -154,13 +159,20 @@ func TestRequireIDRejectsEmptyAndDotSegments(t *testing.T) {
 func TestCreateTemplateLeavesOutEmptyNameAndImage(t *testing.T) {
 	var body map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
 		w.WriteHeader(http.StatusUnprocessableEntity)
-		_, _ = io.WriteString(w, `{"title":"Unprocessable Entity","status":422,"detail":"Request validation failed."}`)
+		writeBody(t, w, `{"title":"Unprocessable Entity","status":422,"detail":"Request validation failed."}`)
 	}))
 	defer server.Close()
 
-	_, _ = newV2TestClient(t, server).CreateTemplate(&TemplateCreateRequest{Name: "", ImageName: ""})
+	_, err := newV2TestClient(t, server).CreateTemplate(&TemplateCreateRequest{Name: "", ImageName: ""})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("expected validation error, got %v", err)
+	}
 	if _, ok := body["name"]; ok {
 		t.Errorf("body has name: %v", body)
 	}
@@ -174,7 +186,7 @@ func TestCreateTemplateLeavesOutEmptyNameAndImage(t *testing.T) {
 
 func TestSDKAllPagesFollowsCursorsAndStopsOnRepeat(t *testing.T) {
 	pages := map[string]types.Pagination{
-		"":    {HasNextPage: true, NextCursor: runpod.Ptr("a b")},
+		"":    {HasNextPage: true, NextCursor: new("a b")},
 		"a b": {HasNextPage: false},
 	}
 	var seen []string
@@ -187,7 +199,7 @@ func TestSDKAllPagesFollowsCursorsAndStopsOnRepeat(t *testing.T) {
 		t.Fatalf("err = %v, cursors = %q", err, seen)
 	}
 
-	pages["a b"] = types.Pagination{HasNextPage: true, NextCursor: runpod.Ptr("a b")}
+	pages["a b"] = types.Pagination{HasNextPage: true, NextCursor: new("a b")}
 	seen = nil
 	if err := sdkAllPages("/things", fetch); err == nil || len(seen) != 2 {
 		t.Fatalf("a repeated cursor must stop the walk with an error: err = %v, cursors = %q", err, seen)
@@ -206,10 +218,10 @@ func TestSDKListSendsTheCursorEscaped(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		queries = append(queries, r.URL.Query().Get("cursor"))
 		if r.URL.Query().Get("cursor") == "" {
-			_, _ = io.WriteString(w, `{"networkVolumes":[],"pagination":{"hasNextPage":true,"nextCursor":"a b&c"}}`)
+			writeBody(t, w, `{"networkVolumes":[],"pagination":{"hasNextPage":true,"nextCursor":"a b&c"}}`)
 			return
 		}
-		_, _ = io.WriteString(w, `{"networkVolumes":[],"pagination":{"hasNextPage":false}}`)
+		writeBody(t, w, `{"networkVolumes":[],"pagination":{"hasNextPage":false}}`)
 	}))
 	defer server.Close()
 

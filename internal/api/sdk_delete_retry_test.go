@@ -3,9 +3,9 @@ package api
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync/atomic"
 	"testing"
 )
@@ -24,17 +24,12 @@ func TestSDKDeleteRetryConfirmsAbsence(t *testing.T) {
 		for _, first := range []int{500, 502, 503, 504, 429, 0} {
 			t.Run(fmt.Sprintf("%s/first_%d", resource.name, first), func(t *testing.T) {
 				var attempts atomic.Int32
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					n := attempts.Add(1)
 					if n == 1 {
 						// The server applies the delete, but its response fails or is lost.
 						if first == 0 {
-							conn, _, err := w.(http.Hijacker).Hijack()
-							if err != nil {
-								t.Error(err)
-								return
-							}
-							_ = conn.Close()
+							dropSDKTestConnection(t, w)
 							return
 						}
 						w.Header().Set("Retry-After", "0")
@@ -42,7 +37,7 @@ func TestSDKDeleteRetryConfirmsAbsence(t *testing.T) {
 						return
 					}
 					w.WriteHeader(http.StatusNotFound)
-					_, _ = io.WriteString(w, `{"error":"not found"}`)
+					writeBody(t, w, `{"error":"not found"}`)
 				}))
 				defer server.Close()
 				client := newV2TestClient(t, server)
@@ -64,13 +59,13 @@ func TestSDKDeleteRetryConfirmsAbsence(t *testing.T) {
 
 func TestSDKDeleteRetryPreservesOtherErrors(t *testing.T) {
 	for _, status := range []int{401, 403, 500} {
-		t.Run(fmt.Sprint(status), func(t *testing.T) {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			var attempts atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				n := attempts.Add(1)
 				w.Header().Set("Retry-After", "0")
 				if n == 1 {
-					w.WriteHeader(503)
+					w.WriteHeader(http.StatusServiceUnavailable)
 					return
 				}
 				w.WriteHeader(status)
@@ -91,15 +86,33 @@ func TestSDKGetRetryStillReportsNotFound(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Retry-After", "0")
 		if attempts.Add(1) == 1 {
-			w.WriteHeader(503)
+			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		w.WriteHeader(404)
+		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer server.Close()
 	_, err := newV2TestClient(t, server).GetNetworkVolume("vol-1")
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
 		t.Fatalf("get must still report not found after retry: %v", err)
+	}
+}
+
+// dropSDKTestConnection simulates a lost response after the delete took effect.
+func dropSDKTestConnection(t *testing.T, w http.ResponseWriter) {
+	t.Helper()
+	hijacker, ok := w.(http.Hijacker)
+	if !ok {
+		t.Error("response writer does not support hijack")
+		return
+	}
+	conn, _, err := hijacker.Hijack()
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	if err := conn.Close(); err != nil {
+		t.Error(err)
 	}
 }

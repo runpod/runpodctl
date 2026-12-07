@@ -124,7 +124,7 @@ func (c *Client) CreatePodV2(req *PodCreateV2Request) (*Pod, map[string]interfac
 			gpu.Count = &req.GpuCount
 		}
 		body.Gpu = gpu
-		return c.postPod(body)
+		return c.postPod(&body)
 	}
 
 	flavors, err := c.cpuFlavorsByStock()
@@ -134,7 +134,7 @@ func (c *Client) CreatePodV2(req *PodCreateV2Request) (*Pod, map[string]interfac
 	var lastErr error
 	for _, flavor := range flavors {
 		body.Cpu = &types.CreateCpuConfig{Id: flavor, VcpuCount: v1DefaultCpuVcpus}
-		pod, raw, err := c.postPod(body)
+		pod, raw, err := c.postPod(&body)
 		if err == nil {
 			return pod, raw, nil
 		}
@@ -174,9 +174,9 @@ func checkPlacement(req *PodCreateV2Request) error {
 	return nil
 }
 
-func (c *Client) postPod(body types.CreatePodRequest) (*Pod, map[string]interface{}, error) {
+func (c *Client) postPod(body *types.CreatePodRequest) (*Pod, map[string]interface{}, error) {
 	data, err := c.sdkSend(func(ctx context.Context, sdk *runpod.Client) (*http.Response, error) {
-		return sdk.Pods.CreatePod(ctx, body)
+		return sdk.Pods.CreatePod(ctx, *body)
 	})
 	if err != nil {
 		var apiErr *APIError
@@ -272,7 +272,8 @@ func (c *Client) placementDataCenters(req *PodCreateV2Request) ([]string, error)
 			return nil, fmt.Errorf("failed to resolve --country-code: %w", err)
 		}
 		var ids []string
-		for _, gpu := range gpus {
+		for i := range gpus {
+			gpu := &gpus[i]
 			if req.GpuTypeID != "" && !strings.EqualFold(gpu.Id, req.GpuTypeID) {
 				continue
 			}
@@ -299,7 +300,8 @@ func (c *Client) placementDataCenters(req *PodCreateV2Request) ([]string, error)
 			return nil, fmt.Errorf("failed to resolve --compliance: %w", err)
 		}
 		var ids []string
-		for _, dc := range resp.DataCenters {
+		for i := range resp.DataCenters {
+			dc := &resp.DataCenters[i]
 			ids = append(ids, dc.Id)
 		}
 		if err := narrow(ids, "--compliance "+strings.Join(req.Compliance, ",")); err != nil {

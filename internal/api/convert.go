@@ -8,11 +8,18 @@ import (
 	"github.com/runpod/go-sdk/v2/lib/types"
 )
 
+const (
+	legacyImageNameKey         = "imageName"
+	legacyContainerDiskInGbKey = "containerDiskInGb"
+	legacyEnvKey               = "env"
+	legacyPortsKey             = "ports"
+)
+
 // Converters from the generated SDK's types to the structs the cli prints. The
 // cli keeps its own structs so that its JSON output does not change shape when
 // the API or the SDK does.
 
-func networkVolumeFromSDK(v types.NetworkVolume) NetworkVolume {
+func networkVolumeFromSDK(v *types.NetworkVolume) NetworkVolume {
 	return NetworkVolume{ID: v.Id, Name: v.Name, Size: v.Size, DataCenterID: v.DataCenter}
 }
 
@@ -20,7 +27,10 @@ func networkVolumeFromSDK(v types.NetworkVolume) NetworkVolume {
 // the binary noise a plain conversion adds: 0.69 stays 0.69, not
 // 0.6899999976158142.
 func float32To64(f float32) float64 {
-	v, _ := strconv.ParseFloat(strconv.FormatFloat(float64(f), 'g', -1, 32), 64)
+	v, err := strconv.ParseFloat(strconv.FormatFloat(float64(f), 'g', -1, 32), 64)
+	if err != nil {
+		return float64(f)
+	}
 	return v
 }
 
@@ -33,7 +43,7 @@ func float32To64(f float32) float64 {
 // BACKWARD_COMPATIBILITY: prints the field names (displayName, memoryInGb,
 // securePrice, ...) and the High/Medium/Low stock spelling the cli has always
 // used. Next major: print the API's names and levels.
-func gpuTypeFromSDK(gpu types.GpuType) GpuTypeWithAvailability {
+func gpuTypeFromSDK(gpu *types.GpuType) GpuTypeWithAvailability {
 	var stockStatus string
 	if gpu.Availability != nil {
 		stockStatus = legacyStockStatus(string(*gpu.Availability))
@@ -73,7 +83,7 @@ func gpuTypeFromSDK(gpu types.GpuType) GpuTypeWithAvailability {
 //
 // BACKWARD_COMPATIBILITY: the region is printed as location, and stock with
 // the High/Medium/Low spelling. Next major: print the API's region and levels.
-func dataCenterFromSDK(dc types.DataCenter) DataCenter {
+func dataCenterFromSDK(dc *types.DataCenter) DataCenter {
 	out := DataCenter{ID: dc.Id, Name: dc.Name, Location: string(dc.Region)}
 	if dc.GpuAvailability != nil {
 		for _, g := range *dc.GpuAvailability {
@@ -99,7 +109,7 @@ func registryAuthFromSDK(r types.Registry) ContainerRegistryAuth {
 // BACKWARD_COMPATIBILITY: prints the field names the cli has always used
 // (imageName, dockerStartCmd, containerDiskInGb, ...), not the API's. Next
 // major: print the API's names.
-func templateFromSDK(t types.Template) Template {
+func templateFromSDK(t *types.Template) Template {
 	out := Template{
 		ID:                t.Id,
 		Name:              t.Name,
@@ -137,7 +147,7 @@ func deref[T any](p *T) T {
 	return *p
 }
 
-func podMemoryAndVcpu(p types.Pod) (memory, vcpu int) {
+func podMemoryAndVcpu(p *types.Pod) (memory, vcpu int) {
 	switch {
 	case p.Gpu != nil:
 		return int(p.Gpu.Memory), int(p.Gpu.VcpuCount)
@@ -147,7 +157,7 @@ func podMemoryAndVcpu(p types.Pod) (memory, vcpu int) {
 	return 0, 0
 }
 
-func podVolume(p types.Pod) (sizeGb int, mountPath, networkVolumeID string) {
+func podVolume(p *types.Pod) (sizeGb int, mountPath, networkVolumeID string) {
 	if m := p.Mounts.Persistent; m != nil {
 		sizeGb, mountPath = m.Size, m.Path
 	}
@@ -169,7 +179,7 @@ func podVolume(p types.Pod) (sizeGb int, mountPath, networkVolumeID string) {
 // BACKWARD_COMPATIBILITY: prints the field names v1 did (desiredStatus mapped
 // from v2's status, imageName, costPerHr, createdAt in Go's time.String
 // layout, ...). Next major: print the API's pod.
-func podFromSDK(p types.Pod) Pod {
+func podFromSDK(p *types.Pod) Pod {
 	memory, vcpu := podMemoryAndVcpu(p)
 	volumeInGb, mountPath, networkVolumeID := podVolume(p)
 	pod := Pod{
@@ -206,7 +216,7 @@ func podFromSDK(p types.Pod) Pod {
 // BACKWARD_COMPATIBILITY: the graphql-era shape (env as KEY=VALUE, ports as a
 // comma-separated string, isIpPublic per runtime port). Next major: use the
 // API's pod.
-func legacyPodFromSDK(p types.Pod) *LegacyPod {
+func legacyPodFromSDK(p *types.Pod) *LegacyPod {
 	memory, vcpu := podMemoryAndVcpu(p)
 	volumeInGb, mountPath, _ := podVolume(p)
 	legacy := &LegacyPod{
@@ -252,10 +262,12 @@ type endpointScaling struct {
 	RequestCount *int     `json:"requestCount"`
 }
 
-func endpointScalingOf(e types.Endpoint) endpointScaling {
+func endpointScalingOf(e *types.Endpoint) endpointScaling {
 	var s endpointScaling
 	if raw, err := e.Scaling.MarshalJSON(); err == nil {
-		_ = json.Unmarshal(raw, &s)
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return endpointScaling{}
+		}
 	}
 	return s
 }
@@ -267,7 +279,7 @@ func endpointScalingOf(e types.Endpoint) endpointScaling {
 // BACKWARD_COMPATIBILITY: prints the field names graphql did (workersMin,
 // scalerType, executionTimeoutMs, locations as a comma-separated string, gpu
 // pools expanded into gpu type ids, ...). Next major: print the API's endpoint.
-func endpointFromSDK(e types.Endpoint, poolTypes map[string][]string) Endpoint {
+func endpointFromSDK(e *types.Endpoint, poolTypes map[string][]string) Endpoint {
 	scaling := endpointScalingOf(e)
 	out := Endpoint{
 		ID:                 e.Id,
@@ -337,14 +349,14 @@ func endpointFromSDK(e types.Endpoint, poolTypes map[string][]string) Endpoint {
 //
 // BACKWARD_COMPATIBILITY: the template field names graphql used. Next major:
 // print the API's container config.
-func endpointInlineTemplate(e types.Endpoint) map[string]any {
+func endpointInlineTemplate(e *types.Endpoint) map[string]any {
 	t := map[string]any{
-		"imageName":         deref(e.Image),
-		"containerDiskInGb": deref(e.Disk),
-		"dockerArgs":        deref(e.Args),
-		"env":               deref(e.Env),
-		"ports":             strings.Join(deref(e.Ports), ","),
-		"isServerless":      true,
+		legacyImageNameKey:         deref(e.Image),
+		legacyContainerDiskInGbKey: deref(e.Disk),
+		"dockerArgs":               deref(e.Args),
+		legacyEnvKey:               deref(e.Env),
+		legacyPortsKey:             strings.Join(deref(e.Ports), ","),
+		"isServerless":             true,
 	}
 	if e.Registry != nil {
 		t["containerRegistryAuthId"] = *e.Registry
