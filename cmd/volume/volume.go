@@ -1,4 +1,4 @@
-// Package volume implements the network-volume commands.
+// Package volume implements the network-volume and global-volume commands.
 package volume
 
 import (

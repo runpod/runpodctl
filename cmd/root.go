@@ -62,6 +62,7 @@ resources:
   hub            browse the runpod hub
   model          manage model repository
   network-volume manage network volumes (alias: nv)
+  global-volume  manage global volumes (alias: gv)
   registry       manage container registry auth (alias: reg)
 
 info:
@@ -146,6 +147,7 @@ func registerCommands() {
 	rootCmd.AddCommand(template.Cmd)
 	rootCmd.AddCommand(model.Cmd)
 	rootCmd.AddCommand(volume.Cmd)
+	rootCmd.AddCommand(volume.GlobalCmd)
 	rootCmd.AddCommand(registry.Cmd)
 	rootCmd.AddCommand(hub.Cmd)
 

@@ -420,6 +420,15 @@ command again.
   hidden `.s3compat_uploads/` folder and count toward its size until the
   upload is resumed or aborted.
 
+### global volumes
+
+`global-volume` (alias `gv`) creates, lists, gets, renames (`update --name`)
+and deletes global volumes:
+
+```bash
+runpodctl global-volume create --name models
+```
+
 ## output format
 
 default output is json (optimized for agents). `--output` takes `json` or `yaml`:

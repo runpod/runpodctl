@@ -18,6 +18,7 @@ resources:
   hub            browse the runpod hub
   model          manage model repository
   network-volume manage network volumes (alias: nv)
+  global-volume  manage global volumes (alias: gv)
   registry       manage container registry auth (alias: reg)
 
 info:
@@ -52,6 +53,7 @@ serverless development:
 * [runpodctl completion](runpodctl_completion.md)	 - install shell completion
 * [runpodctl datacenter](runpodctl_datacenter.md)	 - list datacenters
 * [runpodctl doctor](runpodctl_doctor.md)	 - diagnose and fix cli issues
+* [runpodctl global-volume](runpodctl_global-volume.md)	 - manage global volumes
 * [runpodctl gpu](runpodctl_gpu.md)	 - list available gpu types
 * [runpodctl hub](runpodctl_hub.md)	 - browse the runpod hub
 * [runpodctl model](runpodctl_model.md)	 - manage model repository
@@ -66,3 +68,4 @@ serverless development:
 * [runpodctl update](runpodctl_update.md)	 - update runpodctl cli
 * [runpodctl user](runpodctl_user.md)	 - show account info
 * [runpodctl version](runpodctl_version.md)	 - print the version
+
