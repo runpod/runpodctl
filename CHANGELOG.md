@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.2.0](https://github.com/runpod/runpodctl/compare/v3.1.3...v3.2.0) (2026-12-09)
+
+
+### Features
+
+* **global-volume:** create, list, get, update and delete global volumes ([#425](https://github.com/runpod/runpodctl/issues/425)) ([d800464](https://github.com/runpod/runpodctl/commit/d800464190e97443ef35d899be71caf683057443))
+
 ## [3.1.3](https://github.com/runpod/runpodctl/compare/v3.1.2...v3.1.3) (2026-12-07)
 
 
