@@ -45,14 +45,18 @@ const (
 	uploadsDir = ".s3compat_uploads/"
 )
 
-// Volume is a network volume reached through its s3 api, with the settings
-// for transfers to and from it.
+// Volume is a network or global volume reached through its s3 api, with the
+// settings for transfers to and from it.
 type Volume struct {
 	Client S3API
 	// Endpoint identifies the s3 endpoint in upload state file names, so the
 	// same key on two data centers never shares state.
 	Endpoint string
-	ID       string
+	// ID is the volume's bucket on the s3 api.
+	ID string
+	// Name names the volume in messages and is the default folder for a
+	// download of the whole volume. Default ID.
+	Name string
 	// Concurrency bounds the requests in flight across all files. Default 4.
 	Concurrency int
 	// Force transfers every file, even those the skip rule calls unchanged.
@@ -128,6 +132,9 @@ func newRun(vol *Volume) *run {
 	}
 	if v.Reporter == nil {
 		v.Reporter = nopReporter{}
+	}
+	if v.Name == "" {
+		v.Name = v.ID
 	}
 	return &run{Volume: v, sem: make(chan struct{}, v.Concurrency)}
 }

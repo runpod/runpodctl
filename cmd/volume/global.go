@@ -13,6 +13,7 @@ import (
 var GlobalCmd = &cobra.Command{
 	Use:     "global-volume",
 	Short:   "manage global volumes",
+	Long:    "manage global volumes on runpod and the files on them, with your runpod api key only",
 	Aliases: []string{"gv"},
 }
 
@@ -48,6 +49,7 @@ var globalUpdateCmd = &cobra.Command{
 	RunE:  runGlobalUpdate,
 }
 
+// no rm alias, unlike network-volume delete: rm is the file command here
 var globalDeleteCmd = &cobra.Command{
 	Use:   "delete <volume-id>",
 	Short: "delete a global volume",
@@ -74,6 +76,10 @@ func init() {
 	GlobalCmd.AddCommand(globalCreateCmd)
 	GlobalCmd.AddCommand(globalUpdateCmd)
 	GlobalCmd.AddCommand(globalDeleteCmd)
+	GlobalCmd.AddCommand(globalUploadCmd)
+	GlobalCmd.AddCommand(globalDownloadCmd)
+	GlobalCmd.AddCommand(globalLsCmd)
+	GlobalCmd.AddCommand(globalRmCmd)
 }
 
 func runGlobalList(cmd *cobra.Command, _ []string) error {

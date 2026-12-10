@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
@@ -33,7 +34,7 @@ func TestAcceptEncodingSentButNotSigned(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := NewS3Client(srv.URL+"/", "EU-RO-1", "user_x", "secret")
+	client := NewS3Client(srv.URL+"/", "EU-RO-1", credentials.NewStaticCredentialsProvider("user_x", "secret", ""))
 	if _, err := client.ListObjectsV2(context.Background(), &s3.ListObjectsV2Input{Bucket: aws.String("vol1")}); err != nil {
 		t.Fatal(err)
 	}
@@ -45,6 +46,28 @@ func TestAcceptEncodingSentButNotSigned(t *testing.T) {
 	}
 	if path != "/vol1" {
 		t.Fatalf("expected path-style /vol1, got %q", path)
+	}
+}
+
+// a global volume's session token is sent and signed with its keys.
+func TestSessionTokenIsSigned(t *testing.T) {
+	var auth, token string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		token = r.Header.Get("X-Amz-Security-Token")
+		w.Header().Set("Content-Type", "application/xml")
+		if _, err := w.Write([]byte(`<ListBucketResult></ListBucketResult>`)); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewS3Client(srv.URL, "auto", credentials.NewStaticCredentialsProvider("tid_x", "secret", "session-1"))
+	if _, err := client.ListObjectsV2(context.Background(), &s3.ListObjectsV2Input{Bucket: aws.String("bucket1")}); err != nil {
+		t.Fatal(err)
+	}
+	if token != "session-1" || !strings.Contains(auth, "Credential=tid_x/") || !strings.Contains(auth, "x-amz-security-token") {
+		t.Fatalf("session token not sent or not signed: token %q, auth %s", token, auth)
 	}
 }
 
@@ -63,7 +86,7 @@ func TestClientRetries524(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := NewS3Client(srv.URL+"/", "EU-RO-1", "user_x", "secret")
+	client := NewS3Client(srv.URL+"/", "EU-RO-1", credentials.NewStaticCredentialsProvider("user_x", "secret", ""))
 	if _, err := client.ListObjectsV2(context.Background(), &s3.ListObjectsV2Input{Bucket: aws.String("vol1")}); err != nil {
 		t.Fatal(err)
 	}

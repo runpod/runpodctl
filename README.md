@@ -423,11 +423,32 @@ command again.
 ### global volumes
 
 `global-volume` (alias `gv`) creates, lists, gets, renames (`update --name`)
-and deletes global volumes:
+and deletes global volumes, and moves and manages their files with the api key
+alone:
 
 ```bash
 runpodctl global-volume create --name models
+runpodctl global-volume upload <volume-id> ./dataset datasets/dataset
+runpodctl global-volume download <volume-id> outputs/ ./outputs
+runpodctl global-volume ls <volume-id> datasets/        # one level; --recursive lists every file
+runpodctl global-volume rm <volume-id> outputs/ --recursive
 ```
+
+- upload and download get a short-lived s3 session token for the volume (read
+  for a download, write for an upload) and renew it five minutes before it
+  expires, so no s3 api keys or data center are needed. they resume, skip
+  unchanged files and take `--concurrency` and `--force` exactly as network
+  volume transfers do.
+- `ls` prints `[{path, type, size, modifiedAt}]`. `type` is `file` or
+  `directory`; a directory's path ends in `/` and its `size` and `modifiedAt`
+  are null.
+- `rm` deletes a file, or with `--recursive` a folder and everything under it,
+  and prints `{volumeId, path, deletedCount}`. a large folder takes several api
+  calls; if one fails, running it again continues.
+- `delete` has no `rm` alias, since `rm` deletes files. a volume mounted on a
+  pod or serverless endpoint cannot be deleted (`conflict`).
+- the file commands answer `forbidden` while global volume file access is not
+  enabled for the account.
 
 ## output format
 
@@ -540,7 +561,7 @@ codes the cli generates:
 | `create_uncertain` | `pod create` got no usable answer — no reply, a 5xx, or an accepted create whose reply couldn't be read. the pod **may exist and bill**: check `pod list` (and `id`, when set) before retrying |
 | `wait_timeout` | `--wait` gave up before the resource was usable. the resource **was created and still bills** — the last known state is in the message and the id is in `id` |
 | `wait_interrupted` | `--wait` was cancelled (ctrl-c / SIGTERM). same as above: the resource exists, and `id` names it |
-| `transfer_incomplete` | a `network-volume upload/download` stopped partway (interrupted, or a request kept failing). rerun the same command: it resumes |
+| `transfer_incomplete` | a `network-volume` or `global-volume` upload/download stopped partway (interrupted, or a request kept failing), or a `global-volume rm` got an answer that reported files left but removed none. rerun the same command: it resumes |
 | `volume_full` | a `network-volume upload` filled the volume. parts of an unfinished multipart upload count toward its size. grow it with `network-volume update --size`, then rerun: it resumes |
 | `cli_error` | anything else local: validation, config, bad input (including a malformed `RUNPOD_API_URL`) |
 

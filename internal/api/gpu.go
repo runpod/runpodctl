@@ -73,7 +73,7 @@ type User struct {
 }
 
 // graphqlRequest makes a GraphQL request
-func (c *Client) graphqlRequest(query string, variables map[string]interface{}) ([]byte, error) {
+func (c *Client) graphqlRequest(query string, variables any) ([]byte, error) {
 	apiURL := configenv.GraphQLURL()
 	if apiURL == "" {
 		apiURL = DefaultGraphQLURL
