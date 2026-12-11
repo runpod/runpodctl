@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.3.0](https://github.com/runpod/runpodctl/compare/v3.2.0...v3.3.0) (2026-12-11)
+
+
+### Features
+
+* **global-volume:** upload, download, list and remove files on a global volume ([#426](https://github.com/runpod/runpodctl/issues/426)) ([c9ea045](https://github.com/runpod/runpodctl/commit/c9ea0453ffd8bddb5e697461c62415e81addd317))
+
 ## [3.2.0](https://github.com/runpod/runpodctl/compare/v3.1.3...v3.2.0) (2026-12-09)
 
 
