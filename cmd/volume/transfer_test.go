@@ -17,6 +17,7 @@ import (
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
+	"github.com/runpod/runpodctl/internal/api"
 	"github.com/runpod/runpodctl/internal/nvtransfer"
 )
 
@@ -112,6 +113,8 @@ func TestTransferErrorCodes(t *testing.T) {
 		{"server error", nil, s3Status(503), "transfer_incomplete", 0, true},
 		{"full disk", nil, &fs.PathError{Op: "write", Path: "out", Err: syscall.ENOSPC}, "cli_error", 0, false},
 		{"network", nil, errors.New("connection reset"), "transfer_incomplete", 0, true},
+		{"token renewal refused", nil, fmt.Errorf("get identity: %w", &api.APIError{Message: "not enabled", Code: "forbidden"}), "forbidden", 0, false},
+		{"token renewal failed", nil, fmt.Errorf("get identity: %w", &api.APIError{Message: "bad gateway", Status: 502}), "transfer_incomplete", 502, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -119,7 +122,7 @@ func TestTransferErrorCodes(t *testing.T) {
 			if ctx == nil {
 				ctx = context.Background()
 			}
-			err := transferError(ctx, c.err, nil)
+			err := transferError(ctx, c.err, nil, networkVolumeErrors)
 			var coder interface{ ErrorCode() string }
 			if !errors.As(err, &coder) || coder.ErrorCode() != c.code {
 				t.Fatalf("code = %v, want %s (%v)", coder, c.code, err)
@@ -141,7 +144,7 @@ func TestTransferErrorCodes(t *testing.T) {
 
 func TestRejectedKeysNameTheFix(t *testing.T) {
 	for _, status := range []int{401, 403} {
-		msg := transferError(context.Background(), s3Status(status), nil).Error()
+		msg := transferError(context.Background(), s3Status(status), nil, networkVolumeErrors).Error()
 		if !strings.HasPrefix(msg, "the volume's s3 api rejected the keys") ||
 			!strings.Contains(msg, "RUNPOD_S3_ACCESS_KEY") ||
 			!strings.Contains(msg, "~/.runpod/config.toml") ||
@@ -152,7 +155,7 @@ func TestRejectedKeysNameTheFix(t *testing.T) {
 }
 
 func TestFullVolumeIsNotRejectedKeys(t *testing.T) {
-	err := transferError(context.Background(), s3Code("QuotaExceeded", 403), nil)
+	err := transferError(context.Background(), s3Code("QuotaExceeded", 403), nil, networkVolumeErrors)
 	var coder interface{ ErrorCode() string }
 	if !errors.As(err, &coder) || coder.ErrorCode() != "volume_full" {
 		t.Fatalf("code = %v, want volume_full (%v)", coder, err)
@@ -160,6 +163,11 @@ func TestFullVolumeIsNotRejectedKeys(t *testing.T) {
 	msg := err.Error()
 	if strings.Contains(msg, "rejected the keys") || !strings.Contains(msg, "network-volume update") {
 		t.Errorf("message: %s", msg)
+	}
+	// a global volume has no size to grow, so it never gets that advice
+	msg = transferError(context.Background(), s3Code("QuotaExceeded", 403), nil, globalVolumeErrors).Error()
+	if !strings.HasPrefix(msg, "the global volume's s3 api rejected the session token") {
+		t.Errorf("global volume message: %s", msg)
 	}
 }
 

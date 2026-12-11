@@ -76,7 +76,7 @@ func (v *Volume) Download(ctx context.Context, remotePath, localPath string) (*S
 }
 
 // downloadFolder downloads every object under prefix into localPath, which
-// defaults to the folder's name (the volume id for the whole volume).
+// defaults to the folder's name (the volume's name for the whole volume).
 func (r *run) downloadFolder(ctx context.Context, prefix, localPath string) (*Summary, error) {
 	listed, err := r.listPrefix(ctx, prefix)
 	if err != nil {
@@ -84,10 +84,10 @@ func (r *run) downloadFolder(ctx context.Context, prefix, localPath string) (*Su
 	}
 	// a typo must not look like an empty folder; the whole volume may be empty
 	if len(listed) == 0 && prefix != "" {
-		return nil, fmt.Errorf("%q on volume %s: %w", strings.TrimSuffix(prefix, "/"), r.ID, ErrNotFound)
+		return nil, fmt.Errorf("%q on volume %s: %w", strings.TrimSuffix(prefix, "/"), r.Name, ErrNotFound)
 	}
 	if localPath == "" {
-		localPath = r.ID
+		localPath = r.Name
 		if prefix != "" {
 			localPath = path.Base(strings.TrimSuffix(prefix, "/"))
 		}

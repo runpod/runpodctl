@@ -20,9 +20,9 @@ import (
 	"github.com/runpod/runpodctl/internal/clierr"
 	"github.com/runpod/runpodctl/internal/configenv"
 	"github.com/runpod/runpodctl/internal/nvtransfer"
-	"github.com/runpod/runpodctl/internal/output"
 	"github.com/runpod/runpodctl/internal/waitfor"
 
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/smithy-go"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -41,7 +41,10 @@ the volume's data center is looked up with your runpod api key; pass
 --data-center-id to skip the lookup. only data centers with the s3 api are
 supported: https://docs.runpod.io/storage/s3-api
 
-transfers resume: if one stops (network drop, ctrl-c, crash), run the same
+` + resumeLong
+
+// resumeLong ends the help of every network and global volume transfer.
+const resumeLong = `transfers resume: if one stops (network drop, ctrl-c, crash), run the same
 command again. finished files are skipped, a large upload continues from its
 uploaded parts, and a large download continues from its finished chunks.
 --force sends every file again, for same-size edits the time check misses.`
@@ -90,12 +93,17 @@ func init() {
 		c.Flags().StringVar(&transferDataCenterID, "data-center-id", "", "volume data center id, e.g. EU-RO-1 (default: looked up from the volume)")
 		c.Flags().StringVar(&transferAccessKey, "s3-access-key", "", "s3 api access key (default: $RUNPOD_S3_ACCESS_KEY)")
 		c.Flags().StringVar(&transferSecretKey, "s3-secret-key", "", "s3 api secret key (default: $RUNPOD_S3_SECRET_KEY)")
-		c.Flags().IntVar(&transferConcurrency, "concurrency", 4, "parallel requests (1-64)")
-		c.Flags().BoolVar(&transferForce, "force", false, "transfer every file, even ones the size and time check calls unchanged")
+		addTransferFlags(c)
 		c.Flags().StringVar(&transferEndpointURL, "endpoint-url", "", "s3 endpoint url override")
 		// #nosec G104 -- the flag is defined on the line above, so MarkHidden cannot fail
 		c.Flags().MarkHidden("endpoint-url") //nolint:errcheck // see the #nosec reason above
 	}
+}
+
+// addTransferFlags adds the flags network and global volume transfers share.
+func addTransferFlags(c *cobra.Command) {
+	c.Flags().IntVar(&transferConcurrency, "concurrency", 4, "parallel requests (1-64)")
+	c.Flags().BoolVar(&transferForce, "force", false, "transfer every file, even ones the size and time check calls unchanged")
 }
 
 // transferResult is printed on success.
@@ -139,14 +147,23 @@ var errAPIKeyRejected = &api.APIError{
 }
 
 func runUpload(cmd *cobra.Command, args []string) error {
-	remote := ""
-	if len(args) == 3 {
-		remote = args[2]
-	}
-	if _, err := os.Stat(args[1]); err != nil {
-		return clierr.Usagef("local path %s: %v", args[1], errors.Unwrap(err))
+	remote, err := uploadRemotePath(args)
+	if err != nil {
+		return err
 	}
 	return runTransfer(cmd, args[0], args[1], remote, (*nvtransfer.Volume).Upload)
+}
+
+// uploadRemotePath checks that an upload's local path exists and returns its
+// remote path, "" when none was given.
+func uploadRemotePath(args []string) (string, error) {
+	if _, err := os.Stat(args[1]); err != nil {
+		return "", clierr.Usagef("local path %s: %v", args[1], errors.Unwrap(err))
+	}
+	if len(args) == 3 {
+		return args[2], nil
+	}
+	return "", nil
 }
 
 func runDownload(cmd *cobra.Command, args []string) error {
@@ -161,8 +178,8 @@ func runDownload(cmd *cobra.Command, args []string) error {
 type transferFunc func(v *nvtransfer.Volume, ctx context.Context, src, dst string) (*nvtransfer.Summary, error)
 
 func runTransfer(cmd *cobra.Command, volumeID, src, dst string, transfer transferFunc) error {
-	if transferConcurrency < 1 || transferConcurrency > 64 {
-		return clierr.Usagef("--concurrency must be between 1 and 64")
+	if err := checkConcurrency(); err != nil {
+		return err
 	}
 	dataCenterID, endpoint, err := resolveEndpoint(volumeID)
 	if err != nil {
@@ -174,34 +191,44 @@ func runTransfer(cmd *cobra.Command, volumeID, src, dst string, transfer transfe
 		return errMissingS3Keys
 	}
 
+	vol := nvtransfer.Volume{
+		Client:   nvtransfer.NewS3Client(endpoint, cmp.Or(dataCenterID, "us-east-1"), credentials.NewStaticCredentialsProvider(accessKey, secretKey, "")),
+		Endpoint: endpoint,
+		ID:       volumeID,
+	}
+	result := transferResult{VolumeID: volumeID, DataCenterID: dataCenterID}
+	return runEngine(cmd, &vol, &result, src, dst, transfer, networkVolumeErrors)
+}
+
+func checkConcurrency() error {
+	if transferConcurrency < 1 || transferConcurrency > 64 {
+		return clierr.Usagef("--concurrency must be between 1 and 64")
+	}
+	return nil
+}
+
+// runEngine runs transfer on vol with the shared flags and a progress line,
+// and prints result completed with the summary.
+func runEngine(cmd *cobra.Command, vol *nvtransfer.Volume, result *transferResult, src, dst string, transfer transferFunc, wording volumeErrors) error {
 	// the first ctrl-c stops the transfer and keeps its resume state; a second
 	// one exits at once, even during a long abort or complete
 	ctx, stop := waitfor.SignalContext(context.Background(), signal.NotifyContext, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	progress := newProgress(os.Stderr)
-	vol := nvtransfer.Volume{
-		Client:      nvtransfer.NewS3Client(endpoint, cmp.Or(dataCenterID, "us-east-1"), accessKey, secretKey),
-		Endpoint:    endpoint,
-		ID:          volumeID,
-		Concurrency: transferConcurrency,
-		Force:       transferForce,
-		Reporter:    progress,
-	}
-	summary, err := transfer(&vol, ctx, src, dst)
+	vol.Concurrency = transferConcurrency
+	vol.Force = transferForce
+	vol.Reporter = progress
+	summary, err := transfer(vol, ctx, src, dst)
 	progress.stop()
 	if err != nil {
-		return transferError(ctx, err, summary)
+		return transferError(ctx, err, summary, wording)
 	}
 
-	format := output.ParseFormat(cmd.Flag("output").Value.String())
-	return output.Print(&transferResult{
-		VolumeID:     volumeID,
-		DataCenterID: dataCenterID,
-		Source:       src,
-		Destination:  cmp.Or(dst, "(default)"),
-		Summary:      *summary,
-	}, &output.Config{Format: format})
+	result.Source = src
+	result.Destination = cmp.Or(dst, "(default)")
+	result.Summary = *summary
+	return printResult(cmd, result)
 }
 
 // resolveEndpoint returns the volume's data center and s3 endpoint. An
@@ -273,7 +300,7 @@ func checkEndpointResolves(endpoint string) error {
 // the retries, a file changed mid-transfer) is transfer_incomplete with the
 // resume hint. Anything a rerun would hit identically gets the code for its
 // cause, so an agent following the code does not loop.
-func transferError(ctx context.Context, err error, summary *nvtransfer.Summary) error {
+func transferError(ctx context.Context, err error, summary *nvtransfer.Summary, wording volumeErrors) error {
 	if ctx.Err() != nil {
 		return &incompleteError{err: errors.New("interrupted"), summary: summary}
 	}
@@ -287,7 +314,15 @@ func transferError(ctx context.Context, err error, summary *nvtransfer.Summary) 
 	case nvtransfer.Resumable(err):
 		return &incompleteError{err: err, summary: summary}
 	}
-	if apiErr := clientError(err); apiErr != nil {
+	// the api refused to renew a global volume's session token, and would
+	// refuse a rerun's first token the same way
+	if apiErr, ok := errors.AsType[*api.APIError](err); ok {
+		switch code := apiErr.ErrorCode(); code {
+		case "unauthorized", "forbidden", "not_found", "bad_request":
+			return &api.APIError{Message: err.Error(), Code: code, Status: apiErr.Status}
+		}
+	}
+	if apiErr := clientError(err, wording); apiErr != nil {
 		return apiErr
 	}
 	// a local filesystem failure (permissions, a full disk, a rename that
@@ -298,24 +333,41 @@ func transferError(ctx context.Context, err error, summary *nvtransfer.Summary) 
 	return &incompleteError{err: err, summary: summary}
 }
 
+// volumeErrors words the s3 api answers that depend on the kind of volume.
+type volumeErrors struct {
+	// rejected words a 401 or 403, naming the credential the transfer used
+	rejected func(status int, err error) string
+	// full words a QuotaExceeded; empty for a volume with no size to grow
+	full string
+}
+
+var networkVolumeErrors = volumeErrors{
+	rejected: rejectedS3Keys,
+	full:     "the network volume is full (parts of an unfinished multipart upload count toward its size too): expand it with runpodctl network-volume update <volume-id> --size <gb> and re-run to resume",
+}
+
+func rejectedS3Keys(status int, err error) string {
+	return fmt.Sprintf("the volume's s3 api rejected the keys (%d): check --s3-access-key/--s3-secret-key, RUNPOD_S3_ACCESS_KEY/RUNPOD_S3_SECRET_KEY, or s3AccessKey/s3SecretKey in ~/.runpod/config.toml (create keys at %s): %v", status, s3KeysURL, err)
+}
+
 // clientError codes a 4xx the server will repeat on a rerun (not 408 or
 // 429, which pass) as an api error with its status, or returns nil.
-func clientError(err error) error {
+func clientError(err error, wording volumeErrors) error {
 	status := nvtransfer.HTTPStatus(err)
 	if status < 400 || status >= 500 || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests {
 		return nil
 	}
 	msg := err.Error()
 	// runpod answers a full volume with 403 QuotaExceeded; the keys are fine
-	if apiErr, ok := errors.AsType[smithy.APIError](err); ok && apiErr.ErrorCode() == "QuotaExceeded" {
+	if apiErr, ok := errors.AsType[smithy.APIError](err); ok && apiErr.ErrorCode() == "QuotaExceeded" && wording.full != "" {
 		return &api.APIError{
-			Message: fmt.Sprintf("the network volume is full (parts of an unfinished multipart upload count toward its size too): expand it with runpodctl network-volume update <volume-id> --size <gb> and re-run to resume: %v", err),
+			Message: fmt.Sprintf("%s: %v", wording.full, err),
 			Code:    "volume_full",
 			Status:  status,
 		}
 	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		msg = fmt.Sprintf("the volume's s3 api rejected the keys (%d): check --s3-access-key/--s3-secret-key, RUNPOD_S3_ACCESS_KEY/RUNPOD_S3_SECRET_KEY, or s3AccessKey/s3SecretKey in ~/.runpod/config.toml (create keys at %s): %v", status, s3KeysURL, err)
+		msg = wording.rejected(status, err)
 	}
 	return &api.APIError{Message: msg, Status: status}
 }

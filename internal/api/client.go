@@ -218,8 +218,9 @@ func (c *Client) send(ctx context.Context, method, u string, jsonBody []byte) (*
 //	network_error             -- api unreachable (see internal/output)
 //	wait_timeout              -- --wait gave up; resource exists (internal/waitfor)
 //	wait_interrupted          -- --wait was cancelled; resource exists (ditto)
-//	transfer_incomplete       -- a network volume upload/download stopped
-//	                             partway; rerunning resumes it (cmd/volume)
+//	transfer_incomplete       -- a network or global volume upload/download,
+//	                             or a global volume rm, stopped partway;
+//	                             rerunning resumes it (cmd/volume)
 //	volume_full               -- a network volume upload hit the volume's size
 //	                             (s3 QuotaExceeded); expand it, then rerun
 //	cli_error                 -- any other uncoded local failure (fallback)

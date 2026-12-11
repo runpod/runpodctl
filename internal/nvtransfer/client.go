@@ -1,5 +1,5 @@
 // Package nvtransfer moves files and folders between the local machine and a
-// network volume through runpod's s3-compatible api. Every transfer can be
+// network or global volume through its s3-compatible api. Every transfer can be
 // interrupted and resumed by running it again: uploads keep their multipart
 // upload id in a local state file, downloads keep finished chunks in a sidecar
 // next to the partial file.
@@ -16,7 +16,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go/middleware"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
@@ -42,12 +41,12 @@ func EndpointURL(dataCenterID string) string {
 	return "https://s3api-" + strings.ToLower(strings.TrimSpace(dataCenterID)) + ".runpod.io/"
 }
 
-// NewS3Client builds a client for one data center's endpoint. The sdk's
-// standard retryer handles throttling, 5xx (including the 524s runpod returns
-// on slow operations) and dropped connections. Checksums are only sent when an
+// NewS3Client builds a client for one s3 endpoint. The sdk's standard retryer
+// handles throttling, 5xx (including the 524s runpod returns on slow
+// operations) and dropped connections. Checksums are only sent when an
 // operation requires them: the sdk's default crc headers are not accepted by
 // every s3-compatible store.
-func NewS3Client(endpoint, region, accessKey, secretKey string) *s3.Client {
+func NewS3Client(endpoint, region string, creds aws.CredentialsProvider) *s3.Client {
 	transport := &http.Transport{
 		Proxy:               http.ProxyFromEnvironment,
 		DialContext:         (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -64,7 +63,7 @@ func NewS3Client(endpoint, region, accessKey, secretKey string) *s3.Client {
 		// a trailing slash would sign the path as "//bucket"
 		BaseEndpoint:               aws.String(strings.TrimRight(endpoint, "/")),
 		UsePathStyle:               true,
-		Credentials:                credentials.NewStaticCredentialsProvider(accessKey, secretKey, ""),
+		Credentials:                creds,
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
 		Retryer:                    newRetryer(),

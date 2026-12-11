@@ -588,6 +588,23 @@ func TestDownloadMissingFolderIsNotFound(t *testing.T) {
 	}
 }
 
+// a volume whose bucket has another name is named as the user knows it.
+func TestDownloadNamesTheVolumeNotItsBucket(t *testing.T) {
+	fake, vol := setup(t)
+	vol.Name = "gv-1"
+	fake.put("a/x", []byte("x"))
+	if _, err := vol.Download(context.Background(), "missing/", t.TempDir()); err == nil || !strings.Contains(err.Error(), "on volume gv-1:") {
+		t.Fatalf("expected the error to name gv-1, got %v", err)
+	}
+	t.Chdir(t.TempDir())
+	if _, err := vol.Download(context.Background(), "/", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, filepath.Join("gv-1", "a", "x")); string(got) != "x" {
+		t.Fatalf("whole-volume download: got %q in gv-1/a/x", got)
+	}
+}
+
 func TestForceTransfersUnchangedFiles(t *testing.T) {
 	fake, vol := setup(t)
 	src := filepath.Join(t.TempDir(), "data")
