@@ -83,7 +83,7 @@ release:
 brews:
   - name: runpodctl
     homepage: "https://github.com/runpod/runpodctl"
-    description: "runpodctl is a CLI tool to manage your GPU pods on RunPod."
+    description: "runpodctl is a CLI tool to manage your GPU pods on Runpod."
     repository:
       owner: runpod
       name: homebrew-runpodctl
@@ -105,7 +105,7 @@ brews:
 homebrew_casks:
   - name: runpodctl
     homepage: "https://github.com/runpod/runpodctl"
-    description: "runpodctl is a CLI tool to manage your GPU pods on RunPod."
+    description: "runpodctl is a CLI tool to manage your GPU pods on Runpod."
     repository:
       owner: runpod
       name: homebrew-runpodctl
