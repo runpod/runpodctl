@@ -34,7 +34,7 @@ func modelRepoGraphQLError(gqlErr *GraphQLError) error {
 	return &internalapi.GraphQLError{Message: gqlErr.Message}
 }
 
-// Model represents a model stored in the RunPod model repository.
+// Model represents a model stored in the Runpod model repository.
 type Model struct {
 	ID        string          `json:"id"`
 	Provider  string          `json:"provider"`
@@ -47,7 +47,7 @@ type Model struct {
 	Users     []*ModelUser    `json:"users,omitempty"`
 }
 
-// ModelUser represents the relationship between a RunPod user and a model entry.
+// ModelUser represents the relationship between a Runpod user and a model entry.
 type ModelUser struct {
 	UserID              string `json:"userId,omitempty"`
 	CredentialType      string `json:"credentialType,omitempty"`
@@ -341,7 +341,7 @@ type ModelRepoStorageUsage struct {
 	Enforced       bool    `json:"enforced"`
 }
 
-// AddModelToRepo uploads a new model to the RunPod model repository.
+// AddModelToRepo uploads a new model to the Runpod model repository.
 func AddModelToRepo(input *AddModelToRepoInput) (*Model, error) {
 	if input == nil {
 		return nil, fmt.Errorf("input cannot be nil")
@@ -637,7 +637,7 @@ func GetModel(input *GetModelInput) (*Model, error) {
 	return data.Data.MyModel, nil
 }
 
-// RemoveModel deletes a model from the RunPod model repository.
+// RemoveModel deletes a model from the Runpod model repository.
 func RemoveModel(input *RemoveModelInput) (*ModelRepoMutationResult, error) {
 	if input == nil {
 		return nil, fmt.Errorf("input cannot be nil")

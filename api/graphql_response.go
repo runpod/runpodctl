@@ -1,4 +1,4 @@
-// Package api wraps the RunPod GraphQL and REST endpoints used by the CLI.
+// Package api wraps the Runpod GraphQL and REST endpoints used by the CLI.
 package api
 
 import (

@@ -254,7 +254,7 @@ func listingFields(t Template) Template {
 // and rest v2 for user templates
 //
 // Default behavior (no type specified): official + community templates
-// --type official: only RunPod official templates
+// --type official: only Runpod official templates
 // --type community: only community templates
 // --type user: only user's own templates
 // --all: everything including user templates
