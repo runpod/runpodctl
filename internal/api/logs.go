@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/runpod/runpodctl/internal/configenv"
+	"github.com/runpod/runpodctl/internal/redact"
 )
 
 // This file is the cli's only streaming transport. The log routes
@@ -112,14 +113,25 @@ func NewLogClient() (*LogClient, error) {
 		return nil, ErrNoCredentials
 	}
 
+	// A scheme-less or otherwise malformed control-plane url (RUNPOD_API_URL
+	// without an http(s) scheme) builds a request that fails in
+	// http.Client.Do with `unsupported protocol scheme ""`. Follow cannot tell
+	// that from a transient transport failure and would reconnect forever, so
+	// refuse it here, once, as configuration. CheckAPIURL only inspects http
+	// urls, so it never sees this shape.
+	base := restBaseURL()
+	if u, err := url.Parse(base); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("invalid api url %q: must be an absolute http or https url (check %s / the restApiUrl config key)", redact.Text(base), configenv.RESTURLEnv)
+	}
+
 	return &LogClient{
-		baseURL: restBaseURL(),
+		baseURL: base,
 		apiKey:  apiKey,
 		// no client-wide timeout, and no per-call deadline either: a --follow
 		// stream is meant to outlive any timeout the user has configured. The
 		// caller's context is the only thing that ends a read. Note this also
 		// means the viper `timeout` key deliberately does not apply here.
-		httpClient: &http.Client{},
+		httpClient: &http.Client{CheckRedirect: noRedirects},
 		userAgent:  buildUserAgent(),
 	}, nil
 }
@@ -286,9 +298,17 @@ func (c *LogClient) stream(ctx context.Context, path string, opts LogStreamOptio
 		target += "?" + params.Encode()
 	}
 
+	if err := configenv.CheckAPIURL(target); err != nil {
+		return err
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+		// a *url.Error quotes the url verbatim, including any credentials in
+		// its query string; redact like the transport errors below. The failure
+		// is deterministic -- the same target cannot be built on any reconnect
+		// either -- so it is marked permanent for the follow loop.
+		return &requestBuildError{err: fmt.Errorf("failed to create request: %w", redact.Error(err))}
 	}
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	req.Header.Set("Accept", "text/event-stream")
@@ -301,10 +321,18 @@ func (c *LogClient) stream(ctx context.Context, path string, opts LogStreamOptio
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("request failed: %w", err)
+		return fmt.Errorf("request failed: %w", redact.Error(err))
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		// redirects are never followed (see noRedirects), so name it.
+		return &APIError{
+			Status:  resp.StatusCode,
+			Code:    codeForStatus(resp.StatusCode),
+			Message: fmt.Sprintf("api redirected (status %d); redirects are not followed", resp.StatusCode),
+		}
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		// error bodies are small json documents, so reading to the end is safe
 		// here even though the success path must not.
@@ -497,6 +525,17 @@ func (e *sinkError) Error() string { return e.err.Error() }
 
 func (e *sinkError) Unwrap() error { return e.err }
 
+// requestBuildError marks a failure to construct the stream request itself (a
+// control character in the configured api url, an unparseable host). Unlike a
+// transport failure it cannot clear on its own: the same target fails the same
+// way on every reconnect, so IsPermanentStreamError treats it as permanent and
+// a follow ends instead of retrying forever.
+type requestBuildError struct{ err error }
+
+func (e *requestBuildError) Error() string { return e.err.Error() }
+
+func (e *requestBuildError) Unwrap() error { return e.err }
+
 // parseLogPayload decodes one data payload into an entry. A payload that is not
 // the documented json object is preserved verbatim under Raw rather than
 // dropped, so an api change is visible instead of silent.
@@ -561,6 +600,19 @@ func isAPIError(err error) bool {
 // not-found are permanent for a given id, while 429/5xx and transport failures
 // are the transient conditions a reconnect exists for.
 func IsPermanentStreamError(err error) bool {
+	// A refused insecure api url is configuration, not a transient fault: the
+	// same request meets the same refusal on every reconnect, so a --follow must
+	// end rather than spin. It is a plain sentinel, not an *APIError.
+	if errors.Is(err, configenv.ErrInsecureAPIURL) {
+		return true
+	}
+	// A request that cannot even be built fails identically on every reconnect,
+	// so it is as permanent as the rejections below despite carrying no status.
+	// The error result is used as the nil check (rather than discarded) so
+	// errcheck's check-blank is satisfied.
+	if buildErr, _ := errors.AsType[*requestBuildError](err); buildErr != nil {
+		return true
+	}
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		return false
@@ -568,6 +620,12 @@ func IsPermanentStreamError(err error) bool {
 	switch apiErr.HTTPStatus() {
 	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 		http.StatusNotFound, http.StatusUnprocessableEntity:
+		return true
+	}
+	// a redirect is refused, never followed, so the same request meets the same
+	// answer on every reconnect: a misconfigured api url must end the follow,
+	// not retry it forever.
+	if status := apiErr.HTTPStatus(); status >= http.StatusMultipleChoices && status < http.StatusBadRequest {
 		return true
 	}
 	switch apiErr.ErrorCode() {
