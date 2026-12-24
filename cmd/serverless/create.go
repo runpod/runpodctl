@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -355,7 +356,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		for _, e := range hubConfig.Env {
 			val := ""
 			if e.Input != nil && e.Input.Default != nil {
-				val = fmt.Sprintf("%v", e.Input.Default)
+				val = hubEnvDefault(e.Input.Default)
 			}
 			envMap[e.Key] = val
 			envOrder = append(envOrder, e.Key)
@@ -509,6 +510,15 @@ func waitForReadyWorker(cmd *cobra.Command, client waitfor.EndpointHealthGetter,
 func flagChanged(cmd *cobra.Command, name string) bool {
 	flag := cmd.Flags().Lookup(name)
 	return flag != nil && flag.Changed
+}
+
+// hubEnvDefault renders a hub config env default as the env var value. json
+// numbers decode as float64, which %v prints in exponent notation from 1e+06.
+func hubEnvDefault(value any) string {
+	if number, ok := value.(float64); ok {
+		return strconv.FormatFloat(number, 'f', -1, 64)
+	}
+	return fmt.Sprintf("%v", value)
 }
 
 func hubGPUCount(config api.HubReleaseConfig, cliValue int, cliChanged bool) int {

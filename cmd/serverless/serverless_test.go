@@ -498,6 +498,55 @@ func TestRunCreate_EnvValuesKeepCommasAndQuotes(t *testing.T) {
 	}
 }
 
+// hub env defaults that are json numbers must reach the container as plain
+// decimals, not in the exponent notation %v gives a float64.
+func TestRunCreate_HubEnvNumberDefaults(t *testing.T) {
+	snapshotCreateFlags(t)
+	createTemplateID, createHubID = "", "hub-1"
+
+	client := &mockServerlessCreateClient{listing: mockHubListing(`{"runsOn":"GPU","env":[
+		{"key":"MAX_MODEL_LEN","input":{"default":1000000}},
+		{"key":"MAX_FILE_BYTES","input":{"default":10485760}},
+		{"key":"LEARNING_RATE","input":{"default":0.00001}},
+		{"key":"TEMPERATURE","input":{"default":0.7}},
+		{"key":"WORKERS","input":{"default":0}},
+		{"key":"ENABLED","input":{"default":false}},
+		{"key":"MODEL","input":{"default":"1e+06"}},
+		{"key":"EMPTY","input":{"default":""}}
+	]}`)}
+	oldFactory := newServerlessCreateClient
+	newServerlessCreateClient = func() (serverlessCreateClient, error) { return client, nil }
+	t.Cleanup(func() { newServerlessCreateClient = oldFactory })
+	installMockWaitHealthClient(t, client)
+
+	if err := runCreate(mockCreateCommand(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if client.createInput == nil || client.createInput.Template == nil {
+		t.Fatal("endpoint create was not called with an inline template")
+	}
+
+	got := map[string]string{}
+	for _, env := range client.createInput.Template.Env {
+		got[env.Key] = env.Value
+	}
+	want := map[string]string{
+		"MAX_MODEL_LEN":  "1000000",
+		"MAX_FILE_BYTES": "10485760",
+		"LEARNING_RATE":  "0.00001",
+		"TEMPERATURE":    "0.7",
+		"WORKERS":        "0",
+		"ENABLED":        "false",
+		"MODEL":          "1e+06",
+		"EMPTY":          "",
+	}
+	for key, value := range want {
+		if got[key] != value {
+			t.Errorf("env %s = %q, want %q", key, got[key], value)
+		}
+	}
+}
+
 func TestCreateCmd_WaitFlags(t *testing.T) {
 	flags := createCmd.Flags()
 
